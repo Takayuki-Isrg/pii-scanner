@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pii-scanner"
+version = "0.1.0"
+description = "Local scanner for personal and confidential information before pushing to GitHub"
+requires-python = ">=3.11.9"
+# 実行時の依存は標準ライブラリだけ（NFR-07）
+dependencies = []
+
+[project.optional-dependencies]
+# 開発時の依存（D10、NFR-07）
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
