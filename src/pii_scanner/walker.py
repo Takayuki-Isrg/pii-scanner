@@ -1,0 +1,287 @@
+"""対象ファイルの列挙（実装計画 1-3、要件定義書 5.1節）。
+
+Q2 の暫定方針:
+- 対象フォルダの直下に `.git` があれば、読み取りだけの `git ls-files` で対象を決める（FR-03、FR-04）。
+  Git が無い、またはコマンドが失敗した場合は WalkError にする（黙って全ファイルを対象にしない）。
+- `.git` が無ければ、全ての通常のファイルを対象にする。
+
+どちらの場合も、`.git` には入らず（FR-02）、シンボリックリンクとジャンクションは辿らない（FR-05）。
+返すパスはすべて対象フォルダの中にある（NFR-04）。ファイルの内容は読まない。
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from pii_scanner.models import Unscanned
+
+REASON_LINK = "シンボリックリンクまたはジャンクションのため辿っていない"
+REASON_SUBMODULE = "サブモジュールまたは入れ子のGitリポジトリのため検査していない"
+REASON_SPECIAL = "通常のファイルではないため検査していない"
+REASON_OUTSIDE = "対象フォルダの外を指すため検査していない"
+
+GIT_DIR_NAME = ".git"
+
+# 利用者の環境変数で別のリポジトリや索引を指さないよう、Git に渡す前に取り除く
+_GIT_ENV_TO_DROP = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+class WalkError(Exception):
+    """列挙を続けられないエラー。メッセージにファイルの内容を含めない。"""
+
+
+@dataclass(frozen=True)
+class WalkResult:
+    files: tuple[str, ...]  # 対象フォルダからの相対パス（POSIX形式）。並べ替え済み
+    excluded_by_gitignore: int  # ディスク上にあるが .gitignore で対象外としたファイルの数（FR-06）
+    unscanned: tuple[Unscanned, ...]  # 辿らなかったリンク、サブモジュールなど
+    git_used: bool
+
+
+def enumerate_files(root: Path) -> WalkResult:
+    """root の中の検査対象ファイルを列挙する。"""
+    root = Path(root)
+    if not root.is_dir():
+        raise WalkError("対象フォルダが見つからないか、フォルダではない")
+    root_real = root.resolve()
+
+    git_marker = root / GIT_DIR_NAME
+    if os.path.lexists(git_marker):
+        return _enumerate_with_git(root, root_real)
+
+    disk = _walk_disk(root, skip_nested_repos=False)
+    files = sorted(p for p in disk.files if _inside(root, root_real, p))
+    return WalkResult(
+        files=tuple(files),
+        excluded_by_gitignore=0,
+        unscanned=_sorted_unscanned(disk.unscanned),
+        git_used=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Git を使う場合
+
+
+def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
+    listed = _git_ls_files(root)
+
+    files: set[str] = set()
+    unscanned: dict[str, Unscanned] = {}
+    checker = _LinkChecker(root)
+    for raw in listed:
+        rel = _normalize_git_path(raw)
+        if rel is None:
+            continue
+        if raw.endswith("/"):
+            # --others で入れ子のリポジトリは「name/」の形で出る
+            link = checker.first_link(rel, include_self=True)
+            if link is not None:
+                unscanned.setdefault(link, Unscanned(link, REASON_LINK))
+            else:
+                unscanned.setdefault(rel, Unscanned(rel, REASON_SUBMODULE))
+            continue
+        link = checker.first_link(rel, include_self=True)
+        if link is not None:
+            unscanned.setdefault(link, Unscanned(link, REASON_LINK))
+            continue
+        try:
+            st = os.lstat(root / rel)
+        except OSError:
+            continue  # 索引にはあるが作業ツリーで削除されたファイルなど
+        if stat.S_ISDIR(st.st_mode):
+            unscanned.setdefault(rel, Unscanned(rel, REASON_SUBMODULE))
+        elif not stat.S_ISREG(st.st_mode):
+            unscanned.setdefault(rel, Unscanned(rel, REASON_SPECIAL))
+        elif not _inside(root, root_real, rel):
+            unscanned.setdefault(rel, Unscanned(rel, REASON_OUTSIDE))
+        else:
+            files.add(rel)
+
+    # FR-06: ディスク上の通常のファイルのうち、Git が対象として挙げなかったものを数える
+    disk = _walk_disk(root, skip_nested_repos=True)
+    listed_keys = {_case_key(p) for p in files}
+    excluded = sum(1 for p in disk.files if _case_key(p) not in listed_keys)
+    # ディスクを辿れなかったディレクトリは、Git の一覧と無関係に記録する
+    for u in disk.unscanned:
+        if u.reason.startswith("ディレクトリを読み取れなかった"):
+            unscanned.setdefault(u.path, u)
+
+    return WalkResult(
+        files=tuple(sorted(files)),
+        excluded_by_gitignore=excluded,
+        unscanned=_sorted_unscanned(unscanned.values()),
+        git_used=True,
+    )
+
+
+def _git_ls_files(root: Path) -> list[str]:
+    """読み取りだけの git ls-files を実行する。シェルは使わない。索引を書き換えさせない（M2）。"""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in _GIT_ENV_TO_DROP}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    args = [
+        "git",
+        "-C",
+        str(root),
+        "-c",
+        "core.quotepath=off",
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]
+    try:
+        proc = subprocess.run(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise WalkError(
+            "対象フォルダはGitリポジトリだが、Gitコマンドが見つからない。"
+            "Gitをインストールしてから再実行すること"
+        ) from None
+    except OSError as e:
+        raise WalkError(f"Gitコマンドを実行できなかった（{type(e).__name__}）") from None
+    if proc.returncode != 0:
+        # 標準出力・標準エラーの内容はメッセージに含めない
+        raise WalkError(
+            "対象フォルダはGitリポジトリだが、git ls-files が失敗した"
+            f"（終了コード {proc.returncode}）。"
+            "所有者の確認（safe.directory）などGitの設定を確認すること"
+        )
+    out = proc.stdout.decode("utf-8", errors="surrogateescape")
+    return [p for p in out.split("\0") if p]
+
+
+def _normalize_git_path(raw: str) -> str | None:
+    """Git が返したパスを検証して正規化する。対象フォルダの外を指すものは捨てる。"""
+    if os.name == "nt" and (":" in raw or "\\" in raw):
+        return None  # ドライブ名や区切り文字の解釈で対象フォルダの外を指しうる
+    p = PurePosixPath(raw.rstrip("/"))
+    if not p.parts or p.is_absolute() or ".." in p.parts or "." in p.parts:
+        return None
+    if p.parts[0] == GIT_DIR_NAME or GIT_DIR_NAME in p.parts:
+        return None
+    return p.as_posix()
+
+
+class _LinkChecker:
+    """相対パスの途中にリンク（シンボリックリンク、ジャンクション）が無いかを、上の階層から順に確かめる。"""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._cache: dict[str, bool] = {}
+
+    def first_link(self, rel: str, *, include_self: bool) -> str | None:
+        parts = rel.split("/")
+        last = len(parts) if include_self else len(parts) - 1
+        for i in range(1, last + 1):
+            prefix = "/".join(parts[:i])
+            is_link = self._cache.get(prefix)
+            if is_link is None:
+                try:
+                    is_link = _is_link(os.lstat(self._root / prefix), self._root / prefix)
+                except OSError:
+                    is_link = False
+                self._cache[prefix] = is_link
+            if is_link:
+                return prefix
+        return None
+
+
+# ---------------------------------------------------------------------------
+# ディスクを辿る
+
+
+@dataclass
+class _DiskWalk:
+    files: list[str]
+    unscanned: list[Unscanned]
+
+
+def _walk_disk(root: Path, *, skip_nested_repos: bool) -> _DiskWalk:
+    """リンクを辿らずに通常のファイルを列挙する。`.git` には入らない。
+
+    skip_nested_repos が真なら、`.git` を持つ下位のディレクトリ（サブモジュール、入れ子のリポジトリ）に入らない。
+    """
+    result = _DiskWalk([], [])
+    stack: list[str] = [""]
+    while stack:
+        rel_dir = stack.pop()
+        abs_dir = root / rel_dir if rel_dir else root
+        try:
+            with os.scandir(abs_dir) as it:
+                entries = list(it)
+        except OSError as e:
+            result.unscanned.append(
+                Unscanned(rel_dir or ".", f"ディレクトリを読み取れなかった（{type(e).__name__}）")
+            )
+            continue
+        for entry in entries:
+            if entry.name == GIT_DIR_NAME:
+                continue  # FR-02
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError as e:
+                result.unscanned.append(Unscanned(rel, f"属性を読み取れなかった（{type(e).__name__}）"))
+                continue
+            if _is_link(st, Path(entry.path)):
+                result.unscanned.append(Unscanned(rel, REASON_LINK))
+            elif stat.S_ISDIR(st.st_mode):
+                if skip_nested_repos and os.path.lexists(os.path.join(entry.path, GIT_DIR_NAME)):
+                    continue
+                stack.append(rel)
+            elif stat.S_ISREG(st.st_mode):
+                result.files.append(rel)
+            else:
+                result.unscanned.append(Unscanned(rel, REASON_SPECIAL))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 共通
+
+
+def _is_link(st: os.stat_result, path: Path) -> bool:
+    """シンボリックリンク、またはジャンクションなどの再解析ポイントなら真。"""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        return True
+    return os.path.islink(path)
+
+
+def _inside(root: Path, root_real: Path, rel: str) -> bool:
+    """rel を解決した先が対象フォルダの中にあるか（NFR-04）。"""
+    try:
+        return (root / rel).resolve().is_relative_to(root_real)
+    except OSError:
+        return False
+
+
+def _case_key(rel: str) -> str:
+    """Windows では大文字と小文字を区別せずに比べる。"""
+    return os.path.normcase(rel)
+
+
+def _sorted_unscanned(items) -> tuple[Unscanned, ...]:
+    return tuple(sorted(items, key=lambda u: (u.path, u.line or 0, u.reason)))
