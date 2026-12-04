@@ -1,0 +1,139 @@
+"""コマンドラインの入口（実装計画 3.1節 `cli`）。
+
+使い方: pii-scanner <対象フォルダ> --out <出力先フォルダ> [--config <設定ファイル>]
+
+終了コード（FR-65、暫定）: 0 = 抑制されていない検出なし、1 = 抑制されていない検出あり、2 = エラー。
+標準出力・標準エラー出力には、検査対象ファイルの内容を出さない（FR-43、NFR-02）。
+予期しない例外も、例外の型名だけを出す（例外のメッセージは値を含みうるため）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from pii_scanner import __version__
+from pii_scanner.aggregator import aggregate
+from pii_scanner.allowlist import apply_allowlist
+from pii_scanner.config import ConfigError, load_config
+from pii_scanner.models import ScanResult, Unscanned
+from pii_scanner.reader import read_file
+from pii_scanner.reporter import render_report
+from pii_scanner.rule_engine import detect
+from pii_scanner.walker import WalkError, enumerate_files
+
+EXIT_CLEAN, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
+
+
+class CliError(Exception):
+    """引数や出力先の不備。メッセージは定型文とパスの区分だけにする。"""
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _resolve_paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
+    root = Path(args.target).resolve()
+    if not root.is_dir():
+        raise CliError("対象フォルダが存在しないか、フォルダではない")
+    out = Path(args.out).resolve()
+    if not out.is_dir():
+        raise CliError("出力先フォルダが存在しないか、フォルダではない")
+    # Q4（暫定）: 出力先が対象フォルダの中ならエラー。レポートがスキャン対象に混ざるのを防ぐ（AC-04）
+    if _is_within(out, root):
+        raise CliError("出力先フォルダが対象フォルダの中にある。対象フォルダの外を指定すること")
+    config_path = None
+    if args.config is not None:
+        config_path = Path(args.config).resolve()
+        # Q3（暫定）: 設定ファイルは対象フォルダの外に置く
+        if _is_within(config_path, root):
+            raise CliError("設定ファイルが対象フォルダの中にある。対象フォルダの外に置くこと")
+        if not config_path.is_file():
+            raise CliError("設定ファイルが存在しない")
+    return root, out, config_path
+
+
+def scan(root: Path, config_path: Path | None, started_at: datetime) -> ScanResult:
+    config = load_config(config_path)
+    walk = enumerate_files(root)
+    findings = []
+    unscanned: list[Unscanned] = list(walk.unscanned)
+    files_scanned = 0
+    for relpath in walk.files:
+        read = read_file(root, relpath, config.read_limits)
+        unscanned.extend(read.unscanned)
+        if read.text is None:
+            continue
+        try:
+            findings.extend(detect(read.text, relpath, config.detection))
+        except Exception as e:  # 1ファイルの失敗で全体を止めない（NFR-09）
+            unscanned.append(Unscanned(relpath, f"検査中にエラーが発生したため検査していない（{type(e).__name__}）"))
+            continue
+        files_scanned += 1
+    # allowlist を先に適用してから統合する。統合は抑制されていない検出を優先して残すため、
+    # 別カテゴリ向けの allowlist エントリが、同じ位置の別の検出を隠すことがない（FR-25、FR-51）
+    merged = aggregate(apply_allowlist(findings, config.allowlist))
+    unscanned.sort(key=lambda u: (u.path, u.line or 0))
+    return ScanResult(
+        target_name=root.name,
+        started_at=started_at,
+        tool_version=__version__,
+        files_scanned=files_scanned,
+        files_excluded_by_gitignore=walk.excluded_by_gitignore,
+        git_used=walk.git_used,
+        findings=tuple(merged),
+        unscanned=tuple(unscanned),
+    )
+
+
+def _write_report(out: Path, text: str, started_at: datetime) -> Path:
+    """実行日時を含むファイル名で書き出す。既存のファイルは上書きしない（FR-63）。"""
+    stem = f"pii-scan-{started_at:%Y%m%d-%H%M%S}"
+    for n in range(1, 1000):
+        path = out / (f"{stem}.txt" if n == 1 else f"{stem}-{n}.txt")
+        try:
+            with open(path, "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+            return path
+        except FileExistsError:
+            continue
+    raise CliError("レポートのファイル名を決められなかった")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pii-scanner",
+        description="フォルダ内の個人情報・認証情報をルールで検査し、値を伏せたレポートを出力する",
+    )
+    p.add_argument("target", help="検査する対象フォルダ")
+    p.add_argument("--out", "-o", required=True, help="レポートの出力先フォルダ（対象フォルダの外）")
+    p.add_argument("--config", "-c", help="設定ファイル（TOML。対象フォルダの外）")
+    p.add_argument("--version", action="version", version=f"pii-scanner {__version__}")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    started_at = datetime.now().replace(microsecond=0)
+    try:
+        root, out, config_path = _resolve_paths(args)
+        result = scan(root, config_path, started_at)
+        report_path = _write_report(out, render_report(result), started_at)
+    except (CliError, ConfigError, WalkError) as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    except Exception as e:  # 例外のメッセージには値が含まれうるため、型名だけを出す（NFR-02）
+        print(f"エラー: 予期しないエラーが発生した（{type(e).__name__}）", file=sys.stderr)
+        return EXIT_ERROR
+
+    active = [f for f in result.findings if f.suppressed_by is None]
+    print(f"レポート: {report_path}")
+    print(f"検出 {len(active)} 件 / 抑制済み {len(result.findings) - len(active)} 件 / 未検査 {len(result.unscanned)} 件")
+    return EXIT_FINDINGS if active else EXIT_CLEAN
+
+
+if __name__ == "__main__":
+    sys.exit(main())
