@@ -37,3 +37,9 @@ def test_partial_check_skipped_for_short_canary():
 def test_partial_len_must_be_positive():
     with pytest.raises(ValueError):
         find_leaks({}, CANARIES, 0)
+
+
+def test_middle_fragment_is_detected():
+    # 先頭・末尾ではない途中の断片も漏えいとして扱う
+    assert find_leaks({"report": "x 3456 x"}, CANARIES, 4) == [Leak("report", 0, "middle")]
+    assert find_leaks({"report": "x 345 x"}, CANARIES, 4) == []
