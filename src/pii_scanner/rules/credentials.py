@@ -10,7 +10,9 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 
 from pii_scanner.models import Category, Confidence, DetectionSettings
@@ -295,6 +297,161 @@ _A2_RULES: tuple[Rule, ...] = (
 )
 
 
+# --- A3・A4 共通: キーと値の組（代入、設定値）の読み取り --------------------
+#
+# 対応する書き方: KEY=value、key: value、"key": "value"、key = "value"、key='value'、
+# key := "value"（Go）、'key' => 'value'（PHP、Ruby）、config["key"] = "value"、
+# key: str = "value"（型注釈）、{\"key\": \"value\"}（文字列の中の JSON）、全角コロン（：）の形。
+# キーは英字（または日本語の文字）で始まり、英数字・_・. からなる。前の文字が英数字や . の位置からは
+# 始めない（同じ識別子を何度も読み直さないため。線形時間）。- はキーに含めないので、
+# client-secret や --password=… は末尾の語（secret、password）をキーとして読む。
+# 比較（==、===、=~）、URL の「://」、C++ の「::」は代入とみなさない。
+
+_ASSIGNMENT = re.compile(
+    r"(?<![\w.])(?:\\?[\"'])?(?P<key>[^\W\d][\w.]*+)(?:\\?[\"'])?\]?[ \t]*+"
+    r"(?P<op>:=|=>|=(?![=~])|:(?![:/\\])|：)[ \t]*+"
+)
+# 型注釈「key: 型 = 値」の「型 =」の部分
+_TYPE_HINT = re.compile(r"[A-Za-z_][\w.\[\], |]*+=(?!=)[ \t]*+")
+# 引用符で囲まれていない値の終わり: 空白、引用符、区切り（, ; &）、閉じ括弧、山括弧、代入の記号（= : ：）。
+# 代入の記号で区切るのは、a=b=c=… のような並びで同じ範囲を何度も読み直さないため（線形時間）と、
+# URL のクエリや「Server=…;Password=…」の各組を別々に読むため。
+_BARE = re.compile(r"[^\s\"'`,;&)\]}<>=:：]++")
+_QUOTED = {
+    q: re.compile(q + r"([^" + q + r"\\\n]*+(?:\\.[^" + q + r"\\\n]*+)*+)" + q)
+    for q in "\"'`"
+}
+
+
+def _read_value(text: str, pos: int, op: str) -> tuple[int, int, bool] | None:
+    """値の範囲（開始、終了）と、引用符で囲まれていたかを返す。値がなければ None。"""
+    if op == ":" and (hint := _TYPE_HINT.match(text, pos)) is not None:
+        pos = hint.end()
+    if text.startswith(("\\\"", "\\'"), pos):  # 文字列の中に書かれた "…"（\"…\"）
+        quote = text[pos:pos + 2]
+        line_end = text.find("\n", pos)
+        close = text.find(quote, pos + 2, line_end if line_end != -1 else len(text))
+        return (pos + 2, close, True) if close != -1 else None
+    template = False
+    if pos + 1 < len(text) and text[pos] in "rRbBuUfF" and text[pos + 1] in "\"'":
+        template = text[pos] in "fF"  # Python の f 文字列は式を含みうる
+        pos += 1
+    if pos < len(text) and text[pos] in _QUOTED:
+        m = _QUOTED[text[pos]].match(text, pos)
+        if m is None or (template and "{" in m.group(1)):
+            return None
+        return m.start(1), m.end(1), True
+    m = _BARE.match(text, pos)
+    if m is None or text[pos] in "{[(":  # オブジェクト、配列、式の始まり
+        return None
+    return m.start(), m.end(), False
+
+
+def _iter_assignments(text: str) -> Iterator[tuple[str, int, int, bool]]:
+    """キー、値の開始・終了位置、引用符の有無を返す。値の中にある別の代入も読む（URL のクエリなど）。"""
+    for m in _ASSIGNMENT.finditer(text):
+        value = _read_value(text, m.end(), m.group("op"))
+        if value is not None and value[1] > value[0]:
+            yield m.group("key"), *value
+
+
+# 引用符のない値がコード（変数、属性、関数呼び出し）に見えるか
+_ATTRIBUTE = re.compile(r"[A-Za-z_$][\w$]*+(?:\.[A-Za-z_$][\w$]*+)++")
+_VARIABLE_NAME = re.compile(
+    r"[a-z][a-z0-9]*+(?:_[a-z0-9]++)++"        # snake_case
+    r"|[A-Z][A-Z0-9]*+(?:_[A-Z0-9]++)++"       # UPPER_SNAKE_CASE
+    r"|[a-z]{2,}+(?:[A-Z][a-z]{2,}+)++"        # camelCase
+    r"|(?:[A-Z][a-z]{2,}+){2,}+"               # PascalCase
+)
+_CODE_WORDS = frozenset({"self", "this", "cls", "lambda", "new", "await", "function"})
+
+
+def _key_tail(key: str) -> str:
+    return key.rsplit(".", 1)[-1].lower()
+
+
+def _is_code(value: str, key: str) -> bool:
+    if any(s in value for s in ("(", ")", "->", "::")):
+        return True
+    low = value.lower()
+    return _is_key_name(value, key) or low in _CODE_WORDS or _ATTRIBUTE.fullmatch(value) is not None
+
+
+def _is_key_name(value: str, key: str) -> bool:
+    """値がキーと同じ名前か（列挙型の定義 A_TOKEN = "A_TOKEN" や、引数の受け渡し token=token）。"""
+    low = value.lower()
+    return low == key.lower() or low == _key_tail(key)
+
+
+_PATH_OR_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*+://|/|~/|\.\.?/|[A-Za-z]:[\\/]")
+
+
+# --- A3 汎用の Secret Key・トークン -----------------------------------------
+#
+# キー名が secret / token / key / credential を含み（大文字小文字を区別しない）、値がリテラルで、
+# 長さとエントロピー（1文字あたりのビット数）が DetectionSettings のしきい値以上のものを検出する。
+# 除外（3.2節）:
+#   - 環境変数などの参照（_is_reference）、プレースホルダ（_is_placeholder）
+#   - 変数名や式（引用符のない値が、関数呼び出し・属性・キーと同じ名前・snake_case などの識別子）
+#   - 引用符で囲まれていても、小文字の語を _ や . でつないだだけの値（翻訳キーなど）
+#   - ロックファイルなどのハッシュ値（sha512-…、sha1-…、sha256:… の形の値）。integrity などの
+#     キーはそもそもキー名の条件に当たらない
+#   - URL やファイルパス（token_url、key_file など。URL のクエリにある token=… は別の組として読む）
+#   - ASCII 以外の文字を含む値（日本語の文など。秘密の値は ASCII で作られるため）
+# 引用符で囲まれた値に空白があるときは、空白で区切った最も長い部分を値とみなす（"Bearer <値>" など）。
+# 確信度: 中（キー名と値の性質からの推定のため）。検出位置は値の先頭。
+# 値全体が A2（既知の形式）や A5（JWT）に当たる場合は、そちらだけが報告する（_covered_by_specific_rule）。
+
+_A3_KEY = re.compile(r"secret|token|key|credential", re.IGNORECASE)
+_HASH_VALUE = re.compile(r"(?:sha\d*+|md5)[-:]", re.IGNORECASE)
+_WORDLIKE = re.compile(r"[a-z][a-z0-9]*+(?:[._][a-z][a-z0-9]*+)++|[A-Z][A-Z0-9]*+(?:_[A-Z][A-Z0-9]*+)++")
+_WHITESPACE_PIECE = re.compile(r"\S++")
+_REASON_A3 = "秘密情報を表すキーに、長くランダムな値が設定されている"
+
+
+def _covered_by_specific_rule(candidate: str, settings: DetectionSettings) -> bool:
+    """値全体が A2（既知の形式）または A5（JWT）のルールで検出されるか。
+
+    その場合は形式が分かっている方の検出結果だけを残し、A3 では報告しない（同じ値を2つのカテゴリで
+    重複して報告しないため）。A2・A5 は値だけを渡しても判定できる（前後の文字の条件は値の外側）。
+    """
+    for find in (*(rule.find for rule in _A2_RULES), _find_jwts):
+        if any(m.start == 0 and m.end == len(candidate) for m in find(candidate, settings)):
+            return True
+    return False
+
+
+def _shannon_entropy(value: str) -> float:
+    n = len(value)
+    return -sum(c / n * math.log2(c / n) for c in Counter(value).values())
+
+
+def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Match]:
+    for key, start, end, quoted in _iter_assignments(text):
+        if _A3_KEY.search(key) is None:
+            continue
+        value = text[start:end]
+        if _is_reference(value):
+            continue
+        if not quoted and (_is_code(value, key) or _VARIABLE_NAME.fullmatch(value)):
+            continue
+        piece = max(_WHITESPACE_PIECE.finditer(value), key=lambda p: len(p.group()), default=None)
+        if piece is None:
+            continue
+        candidate = piece.group()
+        if (not candidate.isascii() or not candidate.isprintable()
+                or len(candidate) < settings.secret_min_length
+                or _is_placeholder(candidate)
+                or _HASH_VALUE.match(candidate)
+                or _PATH_OR_URL.match(candidate)
+                or (quoted and (_WORDLIKE.fullmatch(candidate) or _is_key_name(candidate, key)))
+                or _shannon_entropy(candidate) < settings.secret_min_entropy):
+            continue
+        if _covered_by_specific_rule(candidate, settings):
+            continue
+        yield Match(start + piece.start(), start + piece.end(), Confidence.MEDIUM, _REASON_A3)
+
+
 # --- A5 JWT ---------------------------------------------------------------
 #
 # ヘッダとペイロードは JSON の Base64URL なので、どちらも「eyJ」（'{"' の符号化）で始まる。
@@ -331,5 +488,6 @@ RULES: tuple[Rule, ...] = (
     Rule("R-A1-PGP-PRIVATE-KEY", Category.A1_PRIVATE_KEY, _find_pgp_private_keys),
     Rule("R-A1-PUTTY-PRIVATE-KEY", Category.A1_PRIVATE_KEY, _find_putty_private_keys),
     *_A2_RULES,
+    Rule("R-A3-GENERIC-SECRET", Category.A3_GENERIC_SECRET, _find_generic_secrets),
     Rule("R-A5-JWT", Category.A5_JWT, _find_jwts),
 )

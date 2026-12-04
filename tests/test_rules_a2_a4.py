@@ -127,3 +127,119 @@ def test_a2_long_line_finishes_quickly():
     t0 = time.perf_counter()
     _a2(text)
     assert time.perf_counter() - t0 < 5
+
+
+# --- A3 --------------------------------------------------------------------
+
+_A3_FORMS = [
+    # (テンプレート, 値の列)
+    ("API_KEY={}\n", 9),
+    ("client_secret: {}\n", 16),
+    ('{{"auth_token": "{}"}}\n', 17),
+    ('secret_key = "{}"\n', 15),
+    ("apiKey='{}'\n", 9),
+    ('config["api_key"] = "{}"\n', 22),
+    ("$token = '{}';\n", 11),
+    ('apiKey := "{}"\n', 12),
+    ("'api_key' => '{}',\n", 15),
+    ('token: str = "{}"\n', 15),
+    ('payload = "{{\\"api_key\\": \\"{}\\"}}"\n', 28),
+    ('curl -H "X-Api-Key: {}" https://api.invalid/\n', 21),
+    ("Authorization_token: 'Bearer {}'\n", 30),
+    ("export AWS_SECRET_ACCESS_KEY={}\n", 30),
+    ("const credentials = {{ key: '{}' }};\n", 29),
+    ("callback = https://app.invalid/cb?access_token={}&x=1\n", 48),
+    ("SECRET_KEY = r'{}'\n", 16),
+]
+
+
+@pytest.mark.parametrize("template, column", _A3_FORMS)
+def test_detects_generic_secret_in_common_forms(rng, template, column):
+    found = _a3(template.format(fake_secret(rng)))
+    assert _summary(found) == [(1, column, Confidence.MEDIUM, "R-A3-GENERIC-SECRET")]
+
+
+@pytest.mark.parametrize("kind", ["github_classic", "aws_akia", "openai_project", "jwt"])
+def test_value_of_known_format_is_reported_only_by_specific_rule(rng, kind):
+    value = fake_jwt(rng) if kind == "jwt" else fake_provider_token(rng, kind)
+    findings = detect(f"API_TOKEN = '{value}'\n", "x.txt")
+    assert [f.category for f in findings] == [
+        Category.A5_JWT if kind == "jwt" else Category.A2_PROVIDER_TOKEN]
+
+
+def test_a2_placeholder_under_secret_key_is_not_reported_by_a3():
+    assert detect("API_TOKEN = '" + "gh" + "p_" + "x" * 36 + "'\n", "x.txt") == []
+
+
+def test_generic_secret_thresholds_come_from_settings(rng):
+    text = f"api_key = '{fake_secret(rng, 32)}'\n"
+    assert len(_a3(text)) == 1
+    assert _a3(text, DetectionSettings(secret_min_length=33)) == []
+    assert _a3(text, DetectionSettings(secret_min_entropy=6.0)) == []
+
+
+def test_short_or_low_entropy_values_are_not_detected(rng):
+    assert _a3(f"api_key = '{fake_secret(rng, 15)}'\n") == []
+    assert _a3("api_key = 'aabbaabbaabbaabbaabb'\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "API_KEY=${API_KEY}\n",
+        "API_KEY=$API_KEY\n",
+        "API_KEY=%API_KEY%\n",
+        "api_key: ${{ secrets.API_KEY }}\n",
+        'api_key = os.environ["API_KEY"]\n',
+        'api_key = os.environ.get("API_KEY", "")\n',
+        'secret = os.getenv("SECRET_KEY")\n',
+        "const token = process.env.GITHUB_TOKEN;\n",
+        "const key = import.meta.env.VITE_SECRET_KEY;\n",
+        'secret_key = "{{ vault_secret_key }}"\n',
+        "api_key = YOUR_API_KEY_HERE\n",
+        "token: <token>\n",
+        "secret: changeme\n",
+        'api_key = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"\n',
+        'api_key = "****************************"\n',
+        "api_key = settings.SECRET_KEY_FROM_CONFIG\n",
+        "token = get_token_from_server(user)\n",
+        "access_token = request_access_token_value\n",
+        "accessToken = currentSessionAccessToken\n",
+        "SECRET_KEY = DJANGO_DEFAULT_SECRET_KEY\n",
+        "def f(token=token): pass\n",
+        '"secret_message": "This sentence explains how the secret value is rotated"\n',
+        "token_url: https://oauth2.example.invalid/token/endpoint/v2\n",
+        "key_file: /etc/ssl/private/server-key-2026.pem\n",
+        'ssh_key_path = "C:\\\\keys\\\\deploy_key_production"\n',
+        '"key": "settings.profile.display_name_label"\n',
+        '"secret_note": "これは秘密のメモです。共有しないでください。"\n',
+        "if token == 'abcdefghijklmnopqrstuv':\n",
+        '    A2_PROVIDER_TOKEN = "A2_PROVIDER_TOKEN"\n',
+        '    SESSION_TOKEN_KEY = "SESSION_TOKEN_STORAGE_KEY"\n',
+    ],
+)
+def test_does_not_detect_references_placeholders_and_code(text):
+    assert _a3(text) == []
+
+
+def test_does_not_detect_lockfile_integrity_hashes(rng):
+    import base64
+    sri = "sha512-" + base64.b64encode(rng.randbytes(64)).decode()
+    sri1 = "sha1-" + base64.b64encode(rng.randbytes(20)).decode()
+    text = (
+        f'"integrity": "{sri}",\n'
+        f"  integrity {sri1}\n"
+        f"resolution: {{integrity: {sri}}}\n"
+        f'cache_key = "{sri}"\n'
+        f"token_digest: sha256:{rng.randbytes(32).hex()}\n"
+    )
+    assert _a3(text) == []
+
+
+def test_a3_long_inputs_finish_quickly():
+    # NFR-10: 演算子のない長い識別子、閉じない引用符、大量の代入
+    text = ("a" * 20000 + "\n") + ('token="' + "token=" * 3000 + "\n") + ("k=v;" * 5000 + "\n")
+    t0 = time.perf_counter()
+    _a3(text)
+    _a4(text)
+    assert time.perf_counter() - t0 < 5
