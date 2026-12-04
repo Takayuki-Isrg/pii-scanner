@@ -284,9 +284,38 @@ def test_git_command_is_read_only_argument_list(tmp_path, monkeypatch):
     assert seen["kwargs"].get("shell", False) is False
     assert seen["args"][-5:] == ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     assert "core.quotepath=off" in seen["args"]
+    assert "core.fsmonitor=false" in seen["args"]
+    assert "--no-optional-locks" in seen["args"]
+    assert os.path.isabs(seen["args"][0])  # git は絶対パスで呼ぶ
     env = seen["kwargs"]["env"]
     assert env["GIT_OPTIONAL_LOCKS"] == "0"
     assert "GIT_DIR" not in env
+
+
+def test_repo_config_cannot_make_git_run_a_program(tmp_path):
+    # 検査対象の .git/config に core.fsmonitor でコマンドを書いても、実行されない（AC-03、M2）
+    if GIT is None:
+        pytest.skip("git が無い")
+    root = tmp_path / "root"
+    root.mkdir()
+    _init_repo(root)
+    _write(root, "a.txt")
+    marker = tmp_path / "fsmonitor-ran"
+    _git(root, "config", "core.fsmonitor", f"echo ran > '{marker.as_posix()}'")
+    result = enumerate_files(root)
+    assert "a.txt" in result.files
+    assert marker.exists() is False
+
+
+def test_git_in_current_directory_is_not_used(tmp_path, monkeypatch):
+    # Windows はカレントディレクトリの実行ファイルを PATH より先に探す。検査対象に置かれた git を使わない
+    bin_dir = tmp_path / "cwd"
+    bin_dir.mkdir()
+    for name in ("git", "git.exe", "git.cmd", "git.bat"):
+        (bin_dir / name).write_text("", encoding="utf-8")
+    monkeypatch.chdir(bin_dir)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "cwd", str(tmp_path / "empty_bin")]))
+    assert walker._find_git() is None
 
 
 def test_git_paths_outside_root_are_rejected(tmp_path, monkeypatch):

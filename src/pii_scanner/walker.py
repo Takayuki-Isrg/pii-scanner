@@ -37,6 +37,18 @@ _GIT_ENV_TO_DROP = (
     "GIT_NAMESPACE",
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    # 呼び出し側の -c を上書き・追加させない
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
+_GIT_ENV_PREFIXES_TO_DROP = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+# 検査対象のリポジトリの .git/config が指定したプログラムを Git に実行させない（M2、AC-03）。
+# コマンドラインの -c はリポジトリの設定より優先される
+_GIT_SAFE_CONFIG = (
+    "core.quotepath=off",
+    "core.fsmonitor=false",
+    "core.untrackedCache=false",
 )
 
 
@@ -143,14 +155,22 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
 
 def _git_ls_files(root: Path) -> list[str]:
     """読み取りだけの git ls-files を実行する。シェルは使わない。索引を書き換えさせない（M2）。"""
-    env = {k: v for k, v in os.environ.items() if k.upper() not in _GIT_ENV_TO_DROP}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_ENV_TO_DROP and not k.upper().startswith(_GIT_ENV_PREFIXES_TO_DROP)
+    }
     env["GIT_OPTIONAL_LOCKS"] = "0"
-    args = [
-        "git",
-        "-C",
-        str(root),
-        "-c",
-        "core.quotepath=off",
+    git = _find_git()
+    if git is None:
+        raise WalkError(
+            "対象フォルダはGitリポジトリだが、Gitコマンドが見つからない。"
+            "Gitをインストールしてから再実行すること"
+        )
+    args = [git, "--no-optional-locks", "-C", str(root)]
+    for item in _GIT_SAFE_CONFIG:
+        args += ["-c", item]
+    args += [
         "ls-files",
         "-z",
         "--cached",
@@ -182,6 +202,27 @@ def _git_ls_files(root: Path) -> list[str]:
         )
     out = proc.stdout.decode("utf-8", errors="surrogateescape")
     return [p for p in out.split("\0") if p]
+
+
+def _find_git() -> str | None:
+    """PATH の絶対パスのディレクトリだけから git を探す。
+
+    Windows はカレントディレクトリを PATH より先に探すため、検査対象のフォルダに置かれた git.exe を
+    実行しないよう、相対パスのディレクトリ（空、「.」を含む）は使わず、見つけた実行ファイルを絶対パスで呼ぶ。
+    """
+    names = ["git"]
+    if os.name == "nt":
+        exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e]
+        names = [f"git{e.lower()}" for e in exts]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d or not os.path.isabs(d):
+            continue
+        for name in names:
+            candidate = os.path.join(d, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
 
 
 def _normalize_git_path(raw: str) -> str | None:
