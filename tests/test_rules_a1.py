@@ -6,7 +6,7 @@ import pytest
 
 from pii_scanner.models import Category, Confidence
 from pii_scanner.rule_engine import detect
-from support.fakes import fake_pem_private_key
+from support.fakes import fake_pem_private_key, fake_pgp_key_block, fake_putty_key
 
 
 @pytest.fixture
@@ -85,3 +85,76 @@ def test_placeholder_block_is_still_reported_with_low_confidence(body):
 )
 def test_does_not_detect_public_keys_certificates_or_prose(text):
     assert _a1(text) == []
+
+
+# --- PGP 形式 ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_detects_pgp_private_key_block(rng, newline):
+    key = fake_pgp_key_block(rng, newline=newline)  # 9行
+    found = _a1("x" + newline + key + newline)
+    assert [(f.line_start, f.line_end, f.column, f.confidence, f.rule_id) for f in found] == [
+        (2, 10, 1, Confidence.HIGH, "R-A1-PGP-PRIVATE-KEY")]
+
+
+def test_detects_pgp_private_key_escaped_in_string(rng):
+    key = fake_pgp_key_block(rng, newline="\\n")
+    found = _a1('k = "' + key + '"\n')
+    assert [(f.line_start, f.line_end, f.column, f.confidence) for f in found] == [(1, 1, 6, Confidence.HIGH)]
+
+
+def test_pgp_begin_without_end_is_medium(rng):
+    head = "\n".join(fake_pgp_key_block(rng).splitlines()[:5])
+    assert [(f.line_start, f.confidence) for f in _a1(head + "\n")] == [(1, Confidence.MEDIUM)]
+
+
+def test_pgp_placeholder_block_is_low():
+    text = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n...\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    assert [f.confidence for f in _a1(text)] == [Confidence.LOW]
+
+
+def test_does_not_detect_pgp_public_key_block(rng):
+    assert _a1(fake_pgp_key_block(rng, "PUBLIC") + "\n") == []
+
+
+# --- PuTTY 形式 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "version, encrypted, n_lines",
+    [(2, False, 11), (2, True, 11), (3, False, 11), (3, True, 16)],
+)
+def test_detects_putty_private_key(rng, version, encrypted, n_lines):
+    key = fake_putty_key(rng, version, encrypted)
+    found = _a1("# key\n" + key + "\nafter\n")
+    assert [(f.line_start, f.line_end, f.column, f.confidence, f.rule_id) for f in found] == [
+        (2, 1 + n_lines, 1, Confidence.HIGH, "R-A1-PUTTY-PRIVATE-KEY")]
+
+
+def test_detects_putty_key_with_crlf(rng):
+    key = fake_putty_key(rng, 3, newline="\r\n")
+    found = _a1(key + "\r\n")
+    assert [(f.line_start, f.line_end, f.confidence) for f in found] == [(1, 11, Confidence.HIGH)]
+
+
+def test_putty_key_without_mac_is_medium(rng):
+    head = "\n".join(fake_putty_key(rng).splitlines()[:8])
+    assert [(f.line_start, f.line_end, f.confidence) for f in _a1(head + "\n")] == [(1, 1, Confidence.MEDIUM)]
+
+
+def test_putty_placeholder_is_low():
+    text = "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\n<key>\nPrivate-MAC: <mac>\n"
+    assert [f.confidence for f in _a1(text)] == [Confidence.LOW]
+
+
+def test_putty_mention_in_prose_is_not_detected():
+    assert _a1("PuTTY の鍵ファイル（.ppk）は PuTTY-User-Key-File で始まる。\n") == []
+
+
+def test_many_unterminated_pgp_and_putty_headers_finish_quickly():
+    import time
+    text = ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + "PuTTY-User-Key-File-3: ssh-ed25519\n") * 10000
+    t0 = time.perf_counter()
+    assert len(_a1(text)) == 20000
+    assert time.perf_counter() - t0 < 5
