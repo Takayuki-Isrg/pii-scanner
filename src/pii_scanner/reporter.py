@@ -12,6 +12,7 @@ M1 を守るため、レポートに書くのは ScanResult が持つ情報（�
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 
@@ -71,6 +72,27 @@ def _folder_name(target_name: str) -> str:
     return parts[-1] if parts else target_name
 
 
+# 改行、制御文字、書式文字（双方向の上書きなど）、行区切り、サロゲートはエスケープする
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def _display_path(path: str) -> str:
+    """ファイル名に含まれる改行や制御文字で、レポートの行を偽装されないようにする。
+
+    「\\」自体もエスケープし、エスケープした結果と元から「\\n」のような名前のファイルを区別できるようにする。
+    """
+    out = []
+    for ch in path:
+        if ch == "\\":
+            out.append("\\\\")
+        elif unicodedata.category(ch) in _UNSAFE_CATEGORIES:
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _summary(
     result: ScanResult, active: Sequence[Finding], suppressed: Sequence[Finding]
 ) -> list[str]:
@@ -128,7 +150,7 @@ def _findings_section(active: Sequence[Finding]) -> list[str]:
     for index, (path, items) in enumerate(_group_by_path(active), start=1):
         by_conf = Counter(f.confidence for f in items)
         lines += [
-            f"[{index}] {path}    検出 {len(items)}件"
+            f"[{index}] {_display_path(path)}    検出 {len(items)}件"
             f"（高 {by_conf[Confidence.HIGH]} / 中 {by_conf[Confidence.MEDIUM]}"
             f" / 低 {by_conf[Confidence.LOW]}）",
             "",
@@ -150,7 +172,7 @@ def _suppressed_section(suppressed: Sequence[Finding]) -> list[str]:
         lines.append("  なし")
         return lines
     for index, (path, items) in enumerate(_group_by_path(suppressed), start=1):
-        lines += [f"[{index}] {path}    抑制済み {len(items)}件", ""]
+        lines += [f"[{index}] {_display_path(path)}    抑制済み {len(items)}件", ""]
         for loc, f in zip(_location_columns(items), items):
             lines += [
                 f"{loc}  {f.category.value}  検出元: {f.source.value}",
@@ -168,7 +190,7 @@ def _unscanned_section(unscanned: Sequence[Unscanned]) -> list[str]:
         lines.append("  なし")
         return lines
     items = sorted(unscanned, key=lambda u: (u.path, u.line or 0, u.reason))
-    places = [u.path if u.line is None else f"{u.path}  行 {u.line}" for u in items]
+    places = [_display_path(u.path) if u.line is None else f"{_display_path(u.path)}  行 {u.line}" for u in items]
     width = max(len(p) for p in places)
     for place, u in zip(places, items):
         lines.append(f"  {place:<{width}}  {u.reason}")

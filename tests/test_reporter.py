@@ -2,6 +2,7 @@
 
 import dataclasses
 import re
+import unicodedata
 from datetime import datetime
 
 import pytest
@@ -395,3 +396,34 @@ def test_reporter_does_not_merge_same_place():
     g = dataclasses.replace(f, rule_id="R-OTHER")
     section = _section(render_report(_result([f, g])), 2)
     assert section[0] == "[1] a    検出 2件（高 2 / 中 0 / 低 0）"
+
+# --- ファイル名による行の偽装を防ぐ --------------------------------------------
+
+_FORGING_NAMES = [
+    "a\n  検出なし\nb.txt",        # 改行で偽の行を差し込む
+    "a\r[1] fake.py.txt",          # 復帰
+    "a\x1b[2Kb.txt",               # 端末の制御シーケンス
+    "a\u202eb.txt",                # 双方向テキストの上書き
+    "a\u2028b.txt",                # 行区切り
+    "a\udcffb.txt",                # 復号できなかったバイト（サロゲート）
+]
+
+
+@pytest.mark.parametrize("name", _FORGING_NAMES)
+def test_control_characters_in_paths_are_escaped(name):
+    finding = _finding(path=name)
+    suppressed = _finding(path=name, suppressed_by="ok")
+    report = render_report(_result([finding, suppressed], [Unscanned(name, "理由")]))
+    report.encode("utf-8")  # サロゲートが残っていれば書き出しで失敗する
+    without_layout = report.replace("\n", "")
+    unsafe = [ch for ch in name if unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Zl", "Zp"}]
+    assert unsafe
+    assert [ch for ch in unsafe if ch in without_layout] == []
+    assert report.count("\n") == render_report(
+        _result([_finding(path="x"), _finding(path="x", suppressed_by="ok")], [Unscanned("x", "理由")])
+    ).count("\n")
+
+
+def test_backslash_in_path_is_escaped_to_stay_unambiguous():
+    report = render_report(_result([_finding(path="a\\nb.txt"), _finding(path="a\nb.txt")]))
+    assert "a\\\\nb.txt" in report and "a\\x0ab.txt" in report
