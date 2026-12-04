@@ -68,6 +68,21 @@ def test_categories_are_phase1_only():
     }
 
 
+def test_scan_result_has_no_field_for_detected_values_or_absolute_paths():
+    from pii_scanner.models import ScanResult
+    # 検出値や絶対パス（ユーザー名を含む）を持たせない。追加時は M1・6.2節を確認して更新する
+    assert {f.name for f in dataclasses.fields(ScanResult)} == {
+        "target_name", "started_at", "tool_version", "files_scanned",
+        "files_excluded_by_gitignore", "git_used", "findings", "unscanned",
+    }
+
+
+def test_settings_reject_invalid_limits():
+    from pii_scanner.models import ReadLimits
+    with pytest.raises(ValueError):
+        ReadLimits(max_file_bytes=0)
+
+
 def test_unscanned_line_is_optional_and_validated():
     assert Unscanned(path="a.bin", reason="バイナリ").line is None
     with pytest.raises(ValueError):

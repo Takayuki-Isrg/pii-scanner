@@ -7,6 +7,7 @@ M1（検出値の完全マスク）を構造で守るため、検出結果は検
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum, StrEnum
 
 
@@ -80,3 +81,50 @@ class Unscanned:
     def __post_init__(self) -> None:
         if self.line is not None and self.line < 1:
             raise ValueError("line must be >= 1")
+
+
+@dataclass(frozen=True, slots=True)
+class ReadLimits:
+    """読み取りの上限（D13、FR-13）。設定ファイルで変更できる（FR-70）。
+
+    暫定値の根拠: 通常のソースコードや設定ファイルは数百KB以下。これを超えるのは
+    ロックファイル、生成物、データファイルが多い。超えたものは検査せず「未検査」として記録する。
+    """
+
+    max_file_bytes: int = 2 * 1024 * 1024
+    max_line_chars: int = 20_000
+
+    def __post_init__(self) -> None:
+        if self.max_file_bytes < 1 or self.max_line_chars < 1:
+            raise ValueError("limits must be >= 1")
+
+
+@dataclass(frozen=True, slots=True)
+class DetectionSettings:
+    """検出の調整値（D13）。設定ファイルで変更できる（FR-70）。
+
+    A3（汎用Secret）の値の最小長とエントロピー（1文字あたりのビット数）のしきい値。
+    暫定値の根拠: 16文字以上・3.5ビット以上は、ランダムに生成されたトークン（英数字で約5.2〜6ビット）を
+    拾いつつ、英単語や連番（3ビット前後以下）を除くための初期値。1-7で実測して調整する。
+    """
+
+    secret_min_length: int = 16
+    secret_min_entropy: float = 3.5
+
+
+@dataclass(frozen=True, slots=True)
+class ScanResult:
+    """1回のスキャンの結果。レポート（reporter）への入力。検出値は含まない。
+
+    findings は抑制済み（suppressed_by が設定されたもの）を含み、並べ替え済みとする。
+    target_name は対象フォルダの末尾の名前だけ（6.2節。絶対パスはユーザー名を含むため出さない）。
+    """
+
+    target_name: str
+    started_at: datetime
+    tool_version: str
+    files_scanned: int
+    files_excluded_by_gitignore: int
+    git_used: bool
+    findings: tuple[Finding, ...]
+    unscanned: tuple[Unscanned, ...]

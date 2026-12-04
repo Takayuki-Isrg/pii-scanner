@@ -2,6 +2,7 @@
 
 本文の文字位置を行番号と列に変換して Finding にする。検出値は Finding に入れない（M1）。
 行は LF で区切る（CRLF の場合も LF の数で数える）。行番号と列は1から数える。
+重複の統合（FR-25）は aggregator で行う。
 """
 
 from __future__ import annotations
@@ -10,17 +11,22 @@ import re
 from bisect import bisect_right
 from collections.abc import Iterable
 
-from pii_scanner.models import Finding, Source
+from pii_scanner.models import DetectionSettings, Finding, Source
 from pii_scanner.rules import RULES, Rule
 
 _NEWLINE = re.compile("\n")
 
 
-def detect(text: str, path: str, rules: Iterable[Rule] = RULES) -> list[Finding]:
+def detect(
+    text: str,
+    path: str,
+    settings: DetectionSettings = DetectionSettings(),
+    rules: Iterable[Rule] = RULES,
+) -> list[Finding]:
     line_starts = [0] + [m.end() for m in _NEWLINE.finditer(text)]
     findings = []
     for rule in rules:
-        for m in rule.find(text):
+        for m in rule.find(text, settings):
             line_start = bisect_right(line_starts, m.start)
             line_end = bisect_right(line_starts, max(m.end - 1, m.start))
             findings.append(Finding(

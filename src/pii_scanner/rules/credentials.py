@@ -1,8 +1,4 @@
-"""検出ルールの定義（実装計画 3.1節 `rules`）。
-
-各ルールは、本文から検出範囲（開始と終了の文字位置）と確信度を返す関数を持つ。
-検出値そのものは返さない。ルールを追加するときは、関数を書いて RULES に加える（NFR-13）。
-"""
+"""A群（認証情報）のルール。"""
 
 from __future__ import annotations
 
@@ -10,25 +6,10 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator
 
-from pii_scanner.models import Category, Confidence
-
-
-@dataclass(frozen=True)
-class Match:
-    start: int  # 本文中の文字位置（0から）
-    end: int
-    confidence: Confidence
-    reason: str
-
-
-@dataclass(frozen=True)
-class Rule:
-    rule_id: str
-    category: Category
-    find: Callable[[str], Iterator[Match]]
+from pii_scanner.models import Category, Confidence, DetectionSettings
+from pii_scanner.rules.base import Match, Rule
 
 
 # --- A1 秘密鍵（PEM形式、OpenSSH形式） ------------------------------------
@@ -47,7 +28,7 @@ _BASE64_CHARS = re.compile(r"[A-Za-z0-9+/=]")
 _PEM_MIN_BODY = 40
 
 
-def _find_private_keys(text: str) -> Iterator[Match]:
+def _find_private_keys(text: str, settings: DetectionSettings) -> Iterator[Match]:
     pos = 0
     while (m := _PEM_BEGIN.search(text, pos)) is not None:
         end_marker = f"-----END {m.group(1)}PRIVATE KEY-----"
@@ -92,7 +73,7 @@ def _jwt_header_is_json(segment: str) -> bool:
     return isinstance(header, dict) and "alg" in header
 
 
-def _find_jwts(text: str) -> Iterator[Match]:
+def _find_jwts(text: str, settings: DetectionSettings) -> Iterator[Match]:
     for m in _JWT.finditer(text):
         if _jwt_header_is_json(m.group(1)):
             yield Match(m.start(), m.end(), Confidence.HIGH,
