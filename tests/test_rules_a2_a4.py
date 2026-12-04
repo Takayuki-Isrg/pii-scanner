@@ -243,3 +243,133 @@ def test_a3_long_inputs_finish_quickly():
     _a3(text)
     _a4(text)
     assert time.perf_counter() - t0 < 5
+
+
+# --- A4 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "template, column",
+    [
+        ('password = "{}"\n', 13),
+        ("DB_PASSWORD={}\n", 13),
+        ('{{"password": "{}"}}\n', 15),
+        ("passwd: {}\n", 9),
+        ("pwd='{}'\n", 6),
+        ("spring.datasource.password={}\n", 28),
+        ("パスワード：{}\n", 7),
+        ("管理者パスワード: {}\n", 11),
+        ("mysql --password={} db\n", 18),
+        ("Server=db;User Id=sa;Password={};\n", 31),
+        ("$pass = '{}';\n", 10),
+        ("userPassword := `{}`\n", 18),
+        ("password_confirmation: '{}'\n", 25),
+        ("ADMIN_PASS={}\n", 12),
+    ],
+)
+def test_detects_password_assignment(rng, template, column):
+    found = _a4(template.format(fake_password(rng)))
+    assert _summary(found) == [(1, column, Confidence.MEDIUM, "R-A4-PASSWORD")]
+
+
+@pytest.mark.parametrize(
+    "template, column",
+    [
+        ("DATABASE_URL=postgres://app:{}@db.internal:5432/app\n", 29),
+        ("redis://:{}@cache:6379/0\n", 10),
+        ('uri = "mongodb+srv://admin:{}@cluster0.invalid/"\n', 28),
+        ("amqp://guest:{}@localhost//\n", 14),
+    ],
+)
+def test_detects_password_in_connection_string(rng, template, column):
+    pw = fake_password(rng)
+    found = _a4(template.format(pw))
+    assert _summary(found) == [(1, column, Confidence.HIGH, "R-A4-CONNECTION-STRING")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password = "password"\n',
+        "DB_PASSWORD=secret\n",
+        "https://user:pass@host.invalid/\n",
+    ],
+)
+def test_generic_word_values_are_low(text):
+    assert [f.confidence for f in _a4(text)] == [Confidence.LOW]
+
+
+@pytest.mark.parametrize("text", ["PASSWORD=hunter\n", "password = db_password_value\n"])
+def test_unquoted_identifier_like_value_is_low(text):
+    assert [f.confidence for f in _a4(text)] == [Confidence.LOW]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password = ""\n',
+        "password: ''\n",
+        "password:\n",
+        'password: "***"\n',
+        "password: ********\n",
+        "PASSWORD=${DB_PASSWORD}\n",
+        "PASSWORD=$DB_PASSWORD\n",
+        'password: "{{ db_password }}"\n',
+        "password = <your-password>\n",
+        "password=changeme\n",
+        "password: YOUR_PASSWORD\n",
+        'password = getpass.getpass("Password: ")\n',
+        'password = getpass("Password: ")\n',
+        'password = input("Enter password: ")\n',
+        'password = os.environ["DB_PASSWORD"]\n',
+        "password = os.environ.get('DB_PASSWORD')\n",
+        "const password = process.env.DB_PASSWORD;\n",
+        "password = password\n",
+        "password = self.password\n",
+        "def login(user, password=None):\n",
+        "password_min_length = 8\n",
+        "passwordPolicy: strict\n",
+        'PASSWORD_RESET_URL = "/accounts/reset/"\n',
+        "password_file: /run/secrets/db_password\n",
+        "passport_number: 12345678\n",
+        'compass = "north-west-42"\n',
+        "if password == 'x1!':\n",
+        "PWD=/home/runner/work\n",
+        "postgres://user:${DB_PASS}@host/db\n",
+        "https://user:****@host.invalid/\n",
+        "postgres://user@host/db\n",
+        "postgresql://localhost:5432/db\n",
+        "git@github.com:org/repo.git\n",
+        "パスワードは別途お知らせします。\n",
+        '    A4_PASSWORD = "A4_PASSWORD"\n',
+        '_PASSWORD_SYMBOLS = "!#+-?^~"\n',
+    ],
+)
+def test_does_not_detect_non_passwords(text):
+    assert _a4(text) == []
+
+
+# --- 共通 ------------------------------------------------------------------
+
+
+def test_findings_do_not_contain_generated_values(rng):
+    """M1: 検出結果（repr と str）に、生成した値の全体・先頭・末尾が含まれない。"""
+    values = [fake_provider_token(rng, kind) for kind in sorted(PROVIDER_RULES)]
+    secrets = [fake_secret(rng) for _ in range(3)]
+    passwords = [fake_password(rng) for _ in range(3)]
+    lines = [f"token_{i}={v}" for i, v in enumerate(values)]
+    lines += [f"client_secret: '{s}'" for s in secrets]
+    lines += [f'password = "{passwords[0]}"', f"DB_PASSWORD={passwords[1]}",
+              f"postgres://app:{passwords[2]}@db/app"]
+    findings = detect("\n".join(lines) + "\n", "x.txt")
+    categories = {f.category for f in findings}
+    assert {Category.A2_PROVIDER_TOKEN, Category.A3_GENERIC_SECRET, Category.A4_PASSWORD} <= categories
+    outputs = {"repr": repr(findings), "str": str(findings),
+               "reasons": "\n".join(f.reason for f in findings)}
+    assert find_leaks(outputs, values + secrets + passwords, partial_len=8) == []
+
+
+def test_reasons_do_not_contain_key_names(rng):
+    text = f"my_custom_api_key = '{fake_secret(rng)}'\nmy_db_password = '{fake_password(rng)}'\n"
+    reasons = [f.reason for f in detect(text, "x.txt")]
+    assert reasons and not any("my_custom" in r or "my_db" in r for r in reasons)

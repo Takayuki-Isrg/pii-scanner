@@ -452,6 +452,86 @@ def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Ma
         yield Match(start + piece.start(), start + piece.end(), Confidence.MEDIUM, _REASON_A3)
 
 
+# --- A4 パスワード ----------------------------------------------------------
+#
+# (1) キーと値の組: キー名が password / passwd / passphrase / pwd / パスワード を含むか、
+#     語に分けたとき pass または pw という語があるもの（passport、compass、bypass は対象外）。
+#     ただし、設定項目の名前に多い修飾語（_A4_KEY_EXCLUDE_WORDS。length、policy、hint など）を
+#     語として含むキーは、値がパスワードそのものではないため対象外（暫定。1-7 で実測して調整する）。
+#     値が空でないリテラルなら検出する。
+#     除外: 空、プレースホルダ、マスク済み（***）、参照、入力処理のコード（getpass、input など）、
+#           関数呼び出し・属性・キーと同じ名前の値、ファイルパス・URL。
+#     確信度: 中。引用符のない値が識別子に見える（変数名の可能性）か、一般的な語（password など）
+#     なら低。見落としを避けるため、変数名に見えるだけでは除外しない（.env では引用符を付けないため）。
+# (2) 接続文字列: URL のユーザー情報（scheme の後の「ユーザー名、コロン、パスワード、@」）。
+#     パスワードの部分を検出する。
+#     確信度: 高（書式が明確なため）。一般的な語なら低。参照とプレースホルダは除外。
+
+_A4_KEY_SUBSTRINGS = ("password", "passwd", "passphrase", "pwd", "パスワード")
+_A4_KEY_WORDS = frozenset({"pass", "pw"})
+_A4_KEY_EXCLUDE_WORDS = frozenset({
+    "length", "len", "min", "max", "policy", "policies", "hint", "label", "prompt", "placeholder",
+    "pattern", "regex", "rule", "rules", "field", "reset", "expire", "expires", "expiry",
+    "expiration", "expired", "strength", "complexity", "required", "enabled", "enable", "disabled",
+    "file", "path", "dir", "env", "var", "type", "input", "url", "uri", "endpoint",
+    "error", "errors", "message", "msg", "text", "title", "help", "visible", "visibility", "show",
+    "mode", "encoder", "hasher", "algorithm", "salt", "rounds", "iterations",
+    "rate", "count", "ratio", "score", "threshold", "changed", "updated", "age", "history",
+    "validator", "validators", "form", "button", "icon", "id", "selector", "element", "widget", "box",
+    "symbols", "chars", "characters", "charset", "alphabet",
+})
+_KEY_WORD_SPLIT = re.compile(r"[_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
+_CONNECTION = re.compile(
+    r"(?<![\w+.\-])[A-Za-z][\w+.\-]*+://[^\s:/@'\"]*+:(?P<pw>[^\s/@'\"]++)@"
+)
+
+_REASON_A4 = "パスワードを表すキーに、リテラルの値が設定されている"
+_REASON_A4_VARIABLE = "パスワードを表すキーに値が設定されているが、変数名の可能性がある"
+_REASON_A4_GENERIC = "パスワードを表すキーに値が設定されているが、仮の値の可能性がある"
+_REASON_A4_URL = "接続文字列（URL）にパスワードが埋め込まれている"
+_REASON_A4_URL_GENERIC = "接続文字列（URL）にパスワードの欄があるが、仮の値の可能性がある"
+
+
+def _is_password_key(key: str) -> bool:
+    words = [w.lower() for w in _KEY_WORD_SPLIT.split(key) if w]
+    if any(w in _A4_KEY_EXCLUDE_WORDS for w in words):
+        return False
+    low = key.lower()
+    return any(s in low for s in _A4_KEY_SUBSTRINGS) or any(w in _A4_KEY_WORDS for w in words)
+
+
+def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterator[Match]:
+    for key, start, end, quoted in _iter_assignments(text):
+        if not _is_password_key(key):
+            continue
+        value = text[start:end]
+        if _is_reference(value) or _is_placeholder(value) or _PATH_OR_URL.match(value):
+            continue
+        if not quoted and _is_code(value, key):
+            continue
+        # 引用符付きでキーと同じ名前の値は定数の定義（A4_PASSWORD = "A4_PASSWORD"）。ただし
+        # キーと同じ一般的な語（password など）は、弱いパスワードの可能性があるため下で「低」にする
+        if quoted and _is_key_name(value, key) and value.lower() not in _GENERIC_VALUES:
+            continue
+        if value.lower() in _GENERIC_VALUES:
+            yield Match(start, end, Confidence.LOW, _REASON_A4_GENERIC)
+        elif not quoted and (value.isalpha() or _VARIABLE_NAME.fullmatch(value)):
+            yield Match(start, end, Confidence.LOW, _REASON_A4_VARIABLE)
+        else:
+            yield Match(start, end, Confidence.MEDIUM, _REASON_A4)
+
+
+def _find_connection_passwords(text: str, settings: DetectionSettings) -> Iterator[Match]:
+    for m in _CONNECTION.finditer(text):
+        pw = m.group("pw")
+        if _is_reference(pw) or _is_placeholder(pw):
+            continue
+        if pw.lower() in _GENERIC_VALUES:
+            yield Match(m.start("pw"), m.end("pw"), Confidence.LOW, _REASON_A4_URL_GENERIC)
+        else:
+            yield Match(m.start("pw"), m.end("pw"), Confidence.HIGH, _REASON_A4_URL)
+
+
 # --- A5 JWT ---------------------------------------------------------------
 #
 # ヘッダとペイロードは JSON の Base64URL なので、どちらも「eyJ」（'{"' の符号化）で始まる。
@@ -489,5 +569,7 @@ RULES: tuple[Rule, ...] = (
     Rule("R-A1-PUTTY-PRIVATE-KEY", Category.A1_PRIVATE_KEY, _find_putty_private_keys),
     *_A2_RULES,
     Rule("R-A3-GENERIC-SECRET", Category.A3_GENERIC_SECRET, _find_generic_secrets),
+    Rule("R-A4-PASSWORD", Category.A4_PASSWORD, _find_password_assignments),
+    Rule("R-A4-CONNECTION-STRING", Category.A4_PASSWORD, _find_connection_passwords),
     Rule("R-A5-JWT", Category.A5_JWT, _find_jwts),
 )
