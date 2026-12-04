@@ -1,0 +1,144 @@
+"""CLI のテスト（終了コード、出力先と設定ファイルの検証、予期しない例外の扱い）。"""
+
+import random
+from datetime import datetime
+
+import pytest
+
+from pii_scanner import cli
+from pii_scanner.models import Category
+from support.corpus import CorpusBuilder, Span
+from support.fakes import fake_jwt
+from support.leaks import find_leaks
+from support.snapshot import diff_snapshots, take_snapshot
+
+
+@pytest.fixture
+def dirs(tmp_path):
+    target, out = tmp_path / "target", tmp_path / "out"
+    target.mkdir()
+    out.mkdir()
+    return target, out
+
+
+def _with_secret(target):
+    b = CorpusBuilder()
+    b.add_file("a.py", "TOKEN = '", Span(fake_jwt(random.Random(1)), Category.A5_JWT), "'\n")
+    return b.build(target)
+
+
+def test_exit_0_when_nothing_detected(dirs, capsys):
+    target, out = dirs
+    (target / "a.txt").write_text("hello\n", encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_CLEAN
+    assert len(list(out.iterdir())) == 1  # 検出0件でもレポートを出す（FR-62）
+
+
+def test_exit_1_when_detected(dirs, capsys):
+    target, out = dirs
+    _with_secret(target)
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_FINDINGS
+
+
+def test_exit_0_when_all_findings_suppressed(dirs, tmp_path, capsys):
+    target, out = dirs
+    _with_secret(target)
+    config = tmp_path / "config.toml"
+    config.write_text('[[allowlist]]\nname = "test-token"\npath = "a.py"\ncategory = "A5_JWT"\n', encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out), "--config", str(config)]) == cli.EXIT_CLEAN
+
+
+@pytest.mark.parametrize("where", ["same", "inside"])
+def test_output_inside_target_is_rejected(dirs, where, capsys):
+    target, _ = dirs
+    out = target if where == "same" else target / "reports"
+    out.mkdir(exist_ok=True)
+    before = take_snapshot(target)
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_ERROR
+    assert diff_snapshots(before, take_snapshot(target)) == []  # 何も書き込まない
+
+
+def test_config_inside_target_is_rejected(dirs, capsys):
+    target, out = dirs
+    (target / "config.toml").write_text("", encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out), "--config", str(target / "config.toml")]) == cli.EXIT_ERROR
+    assert list(out.iterdir()) == []
+
+
+def test_missing_target_or_output_is_error(dirs, tmp_path, capsys):
+    target, out = dirs
+    assert cli.main([str(tmp_path / "missing"), "--out", str(out)]) == cli.EXIT_ERROR
+    assert cli.main([str(target), "--out", str(tmp_path / "missing")]) == cli.EXIT_ERROR
+
+
+def test_invalid_config_is_error_and_no_report(dirs, tmp_path, capsys):
+    target, out = dirs
+    config = tmp_path / "bad.toml"
+    config.write_text("[unknown]\nx = 1\n", encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out), "--config", str(config)]) == cli.EXIT_ERROR
+    assert list(out.iterdir()) == []  # FR-72
+
+
+def test_reports_are_not_overwritten(dirs, monkeypatch, capsys):
+    target, out = dirs
+    (target / "a.txt").write_text("x\n", encoding="utf-8")
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 4, 12, 0, 0)
+
+    monkeypatch.setattr(cli, "datetime", FixedDatetime)
+    cli.main([str(target), "--out", str(out)])
+    cli.main([str(target), "--out", str(out)])
+    assert sorted(p.name for p in out.iterdir()) == ["pii-scan-20261204-120000-2.txt", "pii-scan-20261204-120000.txt"]
+
+
+def test_error_inside_detection_is_recorded_as_unscanned_without_values(dirs, monkeypatch, capsys):
+    target, out = dirs
+    corpus = _with_secret(target)
+
+    def broken_detect(text, path, settings):
+        raise ValueError(text)  # 例外のメッセージに本文が入る最悪の場合
+
+    monkeypatch.setattr(cli, "detect", broken_detect)
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_CLEAN
+    captured = capsys.readouterr()
+    report = next(out.iterdir()).read_text(encoding="utf-8")
+    outputs = {"report": report, "stdout": captured.out, "stderr": captured.err}
+    assert find_leaks(outputs, corpus.canaries, 8) == []
+    assert "a.py" in report  # 未検査として記録される（NFR-09、NFR-12）
+
+
+def test_allowlist_for_one_category_does_not_hide_other_category_at_same_place(dirs, tmp_path, monkeypatch, capsys):
+    # 同じ位置に別カテゴリの検出が2件あり、allowlist が片方のカテゴリだけを指定している場合、
+    # もう片方は抑制されずにレポートの検出結果に残る（FR-25 と FR-51 の組み合わせ）
+    from pii_scanner.models import Confidence, Finding, Source
+    target, out = dirs
+    (target / "a.py").write_text("x\n", encoding="utf-8")
+
+    def fake_detect(text, path, settings):
+        common = dict(path=path, line_start=1, line_end=1, column=1, source=Source.RULE, reason="r")
+        return [
+            Finding(category=Category.B1_EMAIL, rule_id="R-B1-X", confidence=Confidence.HIGH, **common),
+            Finding(category=Category.A3_GENERIC_SECRET, rule_id="R-A3-X", confidence=Confidence.LOW, **common),
+        ]
+
+    monkeypatch.setattr(cli, "detect", fake_detect)
+    config = tmp_path / "config.toml"
+    config.write_text('[[allowlist]]\nname = "own-mail"\npath = "a.py"\ncategory = "B1_EMAIL"\n', encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out), "--config", str(config)]) == cli.EXIT_FINDINGS
+
+
+def test_unexpected_error_prints_only_type_name(dirs, monkeypatch, capsys):
+    target, out = dirs
+    corpus = _with_secret(target)
+
+    def broken_scan(root, config_path, started_at):
+        raise RuntimeError(corpus.canaries[0])
+
+    monkeypatch.setattr(cli, "scan", broken_scan)
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_ERROR
+    captured = capsys.readouterr()
+    assert find_leaks({"stdout": captured.out, "stderr": captured.err}, corpus.canaries, 8) == []
+    assert "RuntimeError" in captured.err
