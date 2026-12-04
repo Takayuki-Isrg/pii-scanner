@@ -187,9 +187,11 @@ def test_e2_ignores_versions_oids_and_invalid(text):
     assert _e2(text) == []
 
 
-def test_e2_server_keyword_is_not_version_context(rng):
+@pytest.mark.parametrize("prefix", ["server ", "conversion = ", "subversion: ", "CONVERSION "])
+def test_e2_server_keyword_is_not_version_context(rng, prefix):
+    # 「version」を語の一部に含むだけの語（conversion など）では、バージョン番号とみなさない
     value = fake_global_ipv4(rng)
-    text = f"server {value}\n"
+    text = f"{prefix}{value}\n"
     assert len(_e2(text)) == 1
 
 

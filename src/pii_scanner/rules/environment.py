@@ -124,14 +124,15 @@ def _find_macos_user_paths(text: str, settings: DetectionSettings) -> Iterator[M
 #   - ネットマスク（255 で始まり、上位から1が連続するもの。例 255.255.255.0）
 #   - 先頭に 0 を付けた値（01.2.3.4 など）。ipaddress が受け付けず、IPアドレスかどうか曖昧なため
 #   - バージョン番号: 直前が英字（v1.2.3.4）や「-」のもの、同じ行の直前に version、ver、v、rev、release、
-#     build、バージョン などの語があるもの（AssemblyVersion("1.0.0.0") など）
+#     build、バージョン などの語があるもの（AssemblyVersion("1.0.0.0") など）。語は単語の先頭か、
+#     キャメルケースの区切り（AssemblyVersion）に限る。conversion のような語の一部では除外しない
 #   - 5つ以上の数字が「.」でつながるもの（OID など）の一部
 # 確信度: グローバルは高。プライベート（10/8、172.16/12、192.168/16、100.64/10）は中。
 #   よく知られた公開DNSサーバー（8.8.8.8 など）は、設定例として書かれることが多く個人の環境を指さないため低。
 
 _IPV4 = re.compile(r"(?<![A-Za-z0-9_.\-])\d{1,3}(?:\.\d{1,3}){3}(?![A-Za-z0-9_]|\.\d|-[A-Za-z])")
 _VERSION_CONTEXT = re.compile(
-    r"(?i)(?:version|(?<![a-z])(?:v|ver|rev|revision|release|build)|バージョン)[\s:：=(\"'\[.]{0,4}$"
+    r"(?i)(?:(?<![a-z])(?:version|v|ver|rev|revision|release|build)|(?-i:(?<=[a-z])Version)|バージョン)[\s:：=(\"'\[.]{0,4}$"
 )
 _VERSION_WINDOW = 24
 _EXCLUDED_NETWORKS = tuple(ipaddress.IPv4Network(n) for n in (
