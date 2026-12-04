@@ -23,6 +23,8 @@ REASON_LINK = "シンボリックリンクまたはジャンクションのた�
 REASON_SUBMODULE = "サブモジュールまたは入れ子のGitリポジトリのため検査していない"
 REASON_SPECIAL = "通常のファイルではないため検査していない"
 REASON_OUTSIDE = "対象フォルダの外を指すため検査していない"
+REASON_UNSAFE_GIT_PATH = "Gitが返したパスを安全に扱えないため検査していない"
+_REASON_DIR_UNREADABLE = "ディレクトリを読み取れなかった"
 
 GIT_DIR_NAME = ".git"
 
@@ -62,11 +64,18 @@ def enumerate_files(root: Path) -> WalkResult:
         return _enumerate_with_git(root, root_real)
 
     disk = _walk_disk(root, skip_nested_repos=False)
-    files = sorted(p for p in disk.files if _inside(root, root_real, p))
+    files: list[str] = []
+    unscanned = list(disk.unscanned)
+    for p in disk.files:
+        reason = _outside_reason(root, root_real, p)
+        if reason is None:
+            files.append(p)
+        else:
+            unscanned.append(Unscanned(p, reason))  # 黙って落とさない（NFR-09）
     return WalkResult(
-        files=tuple(files),
+        files=tuple(sorted(files)),
         excluded_by_gitignore=0,
-        unscanned=_sorted_unscanned(disk.unscanned),
+        unscanned=_sorted_unscanned(unscanned),
         git_used=False,
     )
 
@@ -84,6 +93,8 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
     for raw in listed:
         rel = _normalize_git_path(raw)
         if rel is None:
+            # 検査できないが、黙って落とさずに未検査として残す（NFR-09）
+            unscanned.setdefault(raw, Unscanned(raw, REASON_UNSAFE_GIT_PATH))
             continue
         if raw.endswith("/"):
             # --others で入れ子のリポジトリは「name/」の形で出る
@@ -99,14 +110,17 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
             continue
         try:
             st = os.lstat(root / rel)
-        except OSError:
-            continue  # 索引にはあるが作業ツリーで削除されたファイルなど
+        except FileNotFoundError:
+            continue  # 索引にはあるが作業ツリーで削除されたファイル。ディスクに無いので漏れる内容も無い
+        except OSError as e:
+            unscanned.setdefault(rel, Unscanned(rel, f"属性を読み取れなかった（{type(e).__name__}）"))
+            continue
         if stat.S_ISDIR(st.st_mode):
             unscanned.setdefault(rel, Unscanned(rel, REASON_SUBMODULE))
         elif not stat.S_ISREG(st.st_mode):
             unscanned.setdefault(rel, Unscanned(rel, REASON_SPECIAL))
-        elif not _inside(root, root_real, rel):
-            unscanned.setdefault(rel, Unscanned(rel, REASON_OUTSIDE))
+        elif (reason := _outside_reason(root, root_real, rel)) is not None:
+            unscanned.setdefault(rel, Unscanned(rel, reason))
         else:
             files.add(rel)
 
@@ -116,7 +130,7 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
     excluded = sum(1 for p in disk.files if _case_key(p) not in listed_keys)
     # ディスクを辿れなかったディレクトリは、Git の一覧と無関係に記録する
     for u in disk.unscanned:
-        if u.reason.startswith("ディレクトリを読み取れなかった"):
+        if u.reason.startswith(_REASON_DIR_UNREADABLE):
             unscanned.setdefault(u.path, u)
 
     return WalkResult(
@@ -231,7 +245,7 @@ def _walk_disk(root: Path, *, skip_nested_repos: bool) -> _DiskWalk:
                 entries = list(it)
         except OSError as e:
             result.unscanned.append(
-                Unscanned(rel_dir or ".", f"ディレクトリを読み取れなかった（{type(e).__name__}）")
+                Unscanned(rel_dir or ".", f"{_REASON_DIR_UNREADABLE}（{type(e).__name__}）")
             )
             continue
         for entry in entries:
@@ -270,12 +284,13 @@ def _is_link(st: os.stat_result, path: Path) -> bool:
     return os.path.islink(path)
 
 
-def _inside(root: Path, root_real: Path, rel: str) -> bool:
-    """rel を解決した先が対象フォルダの中にあるか（NFR-04）。"""
+def _outside_reason(root: Path, root_real: Path, rel: str) -> str | None:
+    """rel を解決した先が対象フォルダの中なら None。中と確かめられなければ未検査の理由を返す（NFR-04）。"""
     try:
-        return (root / rel).resolve().is_relative_to(root_real)
-    except OSError:
-        return False
+        inside = (root / rel).resolve().is_relative_to(root_real)
+    except OSError as e:
+        return f"パスを解決できなかった（{type(e).__name__}）"
+    return None if inside else REASON_OUTSIDE
 
 
 def _case_key(rel: str) -> str:

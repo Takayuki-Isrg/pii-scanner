@@ -304,6 +304,52 @@ def test_git_paths_outside_root_are_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(walker.subprocess, "run", fake_run)
     result = enumerate_files(root)
     assert result.files == ("ok.txt",)
+    # 捨てたパスも黙って落とさず、未検査として残す（NFR-09）
+    rejected = {u.path for u in result.unscanned if u.reason == walker.REASON_UNSAFE_GIT_PATH}
+    # 「./ok.txt」は ok.txt に正規化されて検査されるため、未検査には入らない
+    assert rejected == {"../outside.txt", ".git/config", str(tmp_path / "outside.txt")}
+
+
+def test_git_listed_file_with_unreadable_attributes_is_unscanned(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".git").mkdir()
+    _write(root, "ok.txt")
+    _write(root, "locked.txt")
+
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=b"ok.txt\0locked.txt\0gone.txt\0", stderr=b"")
+
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *a, **k):
+        if str(path).endswith("locked.txt"):
+            raise PermissionError(13, "denied")
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(walker.subprocess, "run", fake_run)
+    monkeypatch.setattr(walker.os, "lstat", fake_lstat)
+    result = enumerate_files(root)
+    assert result.files == ("ok.txt",)
+    reasons = {u.path: u.reason for u in result.unscanned}
+    assert "PermissionError" in reasons["locked.txt"]
+    assert "gone.txt" not in reasons  # 作業ツリーで削除されたファイルは対象外（ディスクに無い）
+
+
+def test_non_git_file_whose_path_cannot_be_resolved_is_unscanned(tmp_path, monkeypatch):
+    _write(tmp_path, "a.txt")
+    _write(tmp_path, "b.txt")
+    real_resolve = Path.resolve
+
+    def fake_resolve(self, *a, **k):
+        if self.name == "b.txt":
+            raise OSError("boom")
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    result = enumerate_files(tmp_path)
+    assert result.files == ("a.txt",)
+    assert [(u.path, "OSError" in u.reason) for u in result.unscanned] == [("b.txt", True)]
 
 
 # ---------------------------------------------------------------------------
