@@ -94,6 +94,15 @@ def test_reports_are_not_overwritten(dirs, monkeypatch, capsys):
     assert sorted(p.name for p in out.iterdir()) == ["pii-scan-20261204-120000-2.txt", "pii-scan-20261204-120000.txt"]
 
 
+def test_failed_report_write_leaves_no_partial_file(dirs, monkeypatch, capsys):
+    target, out = dirs
+    (target / "a.txt").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "render_report", lambda result: "途中まで\n" + "\udcff")  # 書き出しで失敗する
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_ERROR
+    assert list(out.iterdir()) == []
+    assert "UnicodeEncodeError" in capsys.readouterr().err
+
+
 def test_error_inside_detection_is_recorded_as_unscanned_without_values(dirs, monkeypatch, capsys):
     target, out = dirs
     corpus = _with_secret(target)

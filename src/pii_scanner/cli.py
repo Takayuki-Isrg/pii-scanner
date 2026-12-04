@@ -95,11 +95,17 @@ def _write_report(out: Path, text: str, started_at: datetime) -> Path:
     for n in range(1, 1000):
         path = out / (f"{stem}.txt" if n == 1 else f"{stem}-{n}.txt")
         try:
-            with open(path, "x", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-            return path
+            fh = open(path, "x", encoding="utf-8", newline="\n")
         except FileExistsError:
             continue
+        try:
+            with fh:
+                fh.write(text)
+        except BaseException:
+            # 途中まで書いたレポートを残さない（完全なレポートと誤解されるため）。作ったのはこの関数なので消してよい
+            path.unlink(missing_ok=True)
+            raise
+        return path
     raise CliError("レポートのファイル名を決められなかった")
 
 
