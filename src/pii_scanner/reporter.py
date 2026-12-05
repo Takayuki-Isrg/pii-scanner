@@ -1,6 +1,7 @@
 """テキストレポートの生成（実装計画 1-6、要件定義書 5.7節・6章）。
 
-構成は 6.1節の順（ヘッダ、サマリ、検出結果、抑制済み、未検査、制約事項）とし、
+構成は 6.1節の順（ヘッダ、サマリ、検出結果、抑制済み、未検査、制約事項）に、3-6 で決めた
+「.gitignoreで対象外のうち注意が必要なファイル」を未検査の後に加えたものとし、
 レイアウトは 6.3節の出力例に合わせる。
 
 M1 を守るため、レポートに書くのは ScanResult が持つ情報（相対パス、行番号、開始列、
@@ -46,6 +47,7 @@ def render_report(result: ScanResult) -> str:
     lines += _findings_section(active)
     lines += _suppressed_section(suppressed)
     lines += _unscanned_section(result.unscanned)
+    lines += _ignored_sensitive_section(result)
     lines += _constraints_section(result)
     return "\n".join(lines) + "\n"
 
@@ -202,8 +204,22 @@ def _unscanned_section(unscanned: Sequence[Unscanned]) -> list[str]:
     return lines
 
 
+def _ignored_sensitive_section(result: ScanResult) -> list[str]:
+    """3-6: .gitignore で対象外にしたファイルのうち、機密情報を含みやすい名前のもの。検出結果ではない。"""
+    lines = _section_title("5. .gitignoreにより対象外のうち、機密情報を含みやすい名前のファイル（中身は検査していない）")
+    if not result.git_used:
+        lines.append("  対象外なし（Gitリポジトリではないため、.gitignoreを適用していない）")
+        return lines
+    if not result.ignored_sensitive:
+        lines.append("  なし")
+        return lines
+    lines += [f"  {_display_path(p)}" for p in result.ignored_sensitive]
+    lines.append("  ※ .gitignoreにより公開はされないが、誤ってコミットしないよう注意すること。")
+    return lines
+
+
 def _constraints_section(result: ScanResult) -> list[str]:
-    lines = _section_title("5. 制約事項")
+    lines = _section_title("6. 制約事項")
     lines += [_CONSTRAINT_GIT_HISTORY, _CONSTRAINT_FORMATS]
     if not result.git_used:
         lines.append(_CONSTRAINT_NO_GIT)

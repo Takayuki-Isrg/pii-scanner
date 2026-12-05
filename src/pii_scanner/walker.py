@@ -11,6 +11,7 @@ Q2 の暫定方針:
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import stat
 import subprocess
@@ -27,6 +28,25 @@ REASON_UNSAFE_GIT_PATH = "Gitが返したパスを安全に扱えないため検
 _REASON_DIR_UNREADABLE = "ディレクトリを読み取れなかった"
 
 GIT_DIR_NAME = ".git"
+
+# 3-6: .gitignore で対象外にしたファイルのうち、機密情報を含みやすい名前（暫定）。中身は読まず、名前だけを
+# レポートに挙げる（検出結果とは別の欄）。ファイル名（パスの最後の部分）を、大文字小文字を区別せずに照合する。
+SENSITIVE_NAME_PATTERNS = (
+    ".env", ".env.*", "*.env",
+    "*.pem", "*.key", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.asc",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    "credentials", "credentials.*", "*credentials*.json", "secrets.*", "*.secret", "*.secrets",
+    ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials", ".htpasswd", "*.tfstate", "*.tfvars",
+)
+# 見本として作られることが多く、それ自体は秘密を含まない名前
+_SENSITIVE_NAME_EXCEPTIONS = ("*.example", "*.sample", "*.template", "*.dist", "*.pub")
+
+
+def is_sensitive_name(relpath: str) -> bool:
+    name = relpath.rsplit("/", 1)[-1].lower()
+    if any(fnmatch.fnmatchcase(name, p) for p in _SENSITIVE_NAME_EXCEPTIONS):
+        return False
+    return any(fnmatch.fnmatchcase(name, p) for p in SENSITIVE_NAME_PATTERNS)
 
 # 利用者の環境変数で別のリポジトリや索引を指さないよう、Git に渡す前に取り除く
 _GIT_ENV_TO_DROP = (
@@ -62,6 +82,7 @@ class WalkResult:
     excluded_by_gitignore: int  # ディスク上にあるが .gitignore で対象外としたファイルの数（FR-06）
     unscanned: tuple[Unscanned, ...]  # 辿らなかったリンク、サブモジュールなど
     git_used: bool
+    ignored_sensitive: tuple[str, ...] = ()  # .gitignore で対象外のうち、機密情報を含みやすい名前（3-6）。並べ替え済み
 
 
 def enumerate_files(root: Path) -> WalkResult:
@@ -139,7 +160,8 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
     # FR-06: ディスク上の通常のファイルのうち、Git が対象として挙げなかったものを数える
     disk = _walk_disk(root, skip_nested_repos=True)
     listed_keys = {_case_key(p) for p in files}
-    excluded = sum(1 for p in disk.files if _case_key(p) not in listed_keys)
+    excluded_paths = [p for p in disk.files if _case_key(p) not in listed_keys]
+    excluded = len(excluded_paths)
     # ディスクを辿れなかったディレクトリは、Git の一覧と無関係に記録する
     for u in disk.unscanned:
         if u.reason.startswith(_REASON_DIR_UNREADABLE):
@@ -150,6 +172,7 @@ def _enumerate_with_git(root: Path, root_real: Path) -> WalkResult:
         excluded_by_gitignore=excluded,
         unscanned=_sorted_unscanned(unscanned.values()),
         git_used=True,
+        ignored_sensitive=tuple(sorted(p for p in excluded_paths if is_sensitive_name(p))),
     )
 
 

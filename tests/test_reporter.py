@@ -16,7 +16,8 @@ SECTION_TITLES = [
     " 2. 検出結果（ファイル単位）",
     " 3. 抑制済みの検出結果（allowlistに一致）",
     " 4. 未検査",
-    " 5. 制約事項",
+    " 5. .gitignoreにより対象外のうち、機密情報を含みやすい名前のファイル（中身は検査していない）",  # 3-6
+    " 6. 制約事項",
 ]
 
 ALWAYS_CONSTRAINTS = [
@@ -96,7 +97,8 @@ def _sample_unscanned():
 def _section(report, number):
     """番号つきセクションの本文（区切り線の後から次の区切り線の前まで）を返す。"""
     titles = {1: " 1. サマリ", 2: " 2. 検出結果（ファイル単位）",
-              3: " 3. 抑制済みの検出結果（allowlistに一致）", 4: " 4. 未検査", 5: " 5. 制約事項"}
+              3: " 3. 抑制済みの検出結果（allowlistに一致）", 4: " 4. 未検査",
+              5: " 5. .gitignoreにより対象外のうち、機密情報を含みやすい名前のファイル（中身は検査していない）", 6: " 6. 制約事項"}
     lines = report.splitlines()
     start = lines.index(titles[number]) + 2
     end = len(lines)
@@ -324,12 +326,12 @@ def test_unscanned_lines_in_same_file_sort_numerically():
 
 
 def test_constraints_always_present():
-    section = _section(render_report(_result()), 5)
+    section = _section(render_report(_result()), 6)
     assert section == ALWAYS_CONSTRAINTS
 
 
 def test_constraints_include_no_git_note_when_git_not_used():
-    section = _section(render_report(_result(git_used=False)), 5)
+    section = _section(render_report(_result(git_used=False)), 6)
     assert any(NO_GIT_MARK in line for line in section)
     for c in ALWAYS_CONSTRAINTS:
         assert c in section
@@ -427,3 +429,21 @@ def test_control_characters_in_paths_are_escaped(name):
 def test_backslash_in_path_is_escaped_to_stay_unambiguous():
     report = render_report(_result([_finding(path="a\\nb.txt"), _finding(path="a\nb.txt")]))
     assert "a\\\\nb.txt" in report and "a\\x0ab.txt" in report
+
+
+# --- .gitignoreで対象外のうち注意が必要なファイル（3-6） ------------------------
+
+def test_ignored_sensitive_files_are_listed_separately_from_findings():
+    report = render_report(_result(ignored_sensitive=("config/.env", "keys/id_rsa")))
+    assert _section(report, 5)[:2] == ["  config/.env", "  keys/id_rsa"]
+    assert "config/.env" not in "\n".join(_section(report, 2))  # 検出結果には入れない
+    assert "検出件数（抑制済みを除く） : 0" in report.splitlines()
+
+
+def test_ignored_sensitive_section_without_git():
+    report = render_report(_result(git_used=False))
+    assert _section(report, 5) == ["  対象外なし（Gitリポジトリではないため、.gitignoreを適用していない）"]
+
+
+def test_ignored_sensitive_section_empty():
+    assert _section(render_report(_result()), 5) == ["  なし"]

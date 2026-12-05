@@ -75,6 +75,7 @@ def test_scan_result_has_no_field_for_detected_values_or_absolute_paths():
     assert {f.name for f in dataclasses.fields(ScanResult)} == {
         "target_name", "started_at", "tool_version", "files_scanned",
         "files_excluded_by_gitignore", "git_used", "findings", "unscanned",
+        "ignored_sensitive",  # 3-6。対象フォルダからの相対パス（伏せ字済み）だけを持つ
     }
 
 

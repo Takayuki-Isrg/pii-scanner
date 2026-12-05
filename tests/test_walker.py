@@ -469,3 +469,36 @@ def test_walk_does_not_change_folder_with_links(tmp_path):
     before = take_snapshot(tmp_path)
     enumerate_files(root)
     assert diff_snapshots(before, take_snapshot(tmp_path)) == []
+
+
+# --- .gitignore で対象外のうち注意が必要なファイル（3-6） ----------------------
+
+@pytest.mark.parametrize(("name", "expected"), [
+    (".env", True), ("config/.env.local", True), ("prod.env", True), ("keys/server.pem", True),
+    ("id_rsa", True), ("ID_ED25519", True), ("a/credentials.json", True), (".npmrc", True),
+    ("terraform.tfstate", True), ("app.ppk", True),
+    (".env.example", False), (".env.sample", False), ("id_rsa.pub", False), ("README.md", False),
+    ("environment.py", False), ("keyboard.txt", False),
+])
+def test_is_sensitive_name(name, expected):
+    assert walker.is_sensitive_name(name) is expected
+
+
+def test_git_ignored_sensitive_files_are_listed_but_not_scanned(tmp_path):
+    if GIT is None:
+        pytest.skip("git が無い")
+    _init_repo(tmp_path)
+    _write(tmp_path, ".gitignore", ".env\nsecrets/\nbuild/\n")
+    _write(tmp_path, ".env")
+    _write(tmp_path, "secrets/id_rsa")
+    _write(tmp_path, "build/out.js")
+    _write(tmp_path, "app.py")
+    result = enumerate_files(tmp_path)
+    assert ".env" not in result.files
+    assert result.ignored_sensitive == (".env", "secrets/id_rsa")  # build/out.js は名前が当たらない
+
+
+def test_non_git_has_no_ignored_sensitive(tmp_path):
+    _write(tmp_path, ".env")
+    result = enumerate_files(tmp_path)
+    assert result.ignored_sensitive == () and ".env" in result.files

@@ -137,3 +137,5 @@ class ScanResult:
     git_used: bool
     findings: tuple[Finding, ...]
     unscanned: tuple[Unscanned, ...]
+    # .gitignore で対象外にしたファイルのうち、機密情報を含みやすい名前のもの（3-6）。中身は検査していない
+    ignored_sensitive: tuple[str, ...] = ()

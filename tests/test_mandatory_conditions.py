@@ -150,7 +150,7 @@ def test_report_lists_each_detection_location(scanned):
 
 
 def _unscanned_section(report: str) -> str:
-    return report.split(" 4. 未検査", 1)[1].split(" 5. 制約事項", 1)[0]
+    return report.split(" 4. 未検査", 1)[1].split(" 5. .gitignore", 1)[0]
 
 
 def test_unreadable_files_are_listed_as_unscanned_end_to_end(tmp_path):
@@ -195,3 +195,23 @@ def test_rejected_output_leaves_target_unchanged(tmp_path, where):
     proc = _run(target, out)
     assert proc.returncode == 2
     assert diff_snapshots(before, take_snapshot(target)) == []
+
+
+def test_gitignored_sensitive_file_is_listed_without_reading_it(tmp_path):
+    # .gitignore で対象外の .env は、名前だけを専用の欄に挙げ、中身は読まない（3-6）
+    rng = random.Random(3)
+    target, out = tmp_path / "target", tmp_path / "out"
+    target.mkdir()
+    out.mkdir()
+    secret = fake_secret(rng)
+    (target / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (target / ".env").write_text(f"API_KEY={secret}\n", encoding="utf-8")
+    (target / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    _git(target, "init", "-q")
+    proc = _run(target, out)
+    report = next(out.iterdir()).read_text(encoding="utf-8")
+    assert proc.returncode == 0  # 検出結果ではないので終了コードには影響しない
+    section = report.split(" 5. .gitignore", 1)[1].split(" 6. 制約事項", 1)[0]
+    assert "  .env" in section
+    assert find_leaks({"report": report, "stdout": proc.stdout}, [secret], PARTIAL_LEN) == []
+    assert "A3_GENERIC_SECRET" not in report

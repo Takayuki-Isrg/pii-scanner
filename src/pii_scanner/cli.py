@@ -103,6 +103,7 @@ def scan(root: Path, config_path: Path | None, started_at: datetime) -> ScanResu
         git_used=walk.git_used,
         findings=tuple(merged),
         unscanned=tuple(unscanned),
+        ignored_sensitive=tuple(sorted(masked(p) for p in walk.ignored_sensitive)),
     )
 
 
