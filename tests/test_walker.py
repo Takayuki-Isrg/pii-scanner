@@ -479,6 +479,9 @@ def test_walk_does_not_change_folder_with_links(tmp_path):
     ("terraform.tfstate", True), ("app.ppk", True),
     (".env.example", False), (".env.sample", False), ("id_rsa.pub", False), ("README.md", False),
     ("environment.py", False), ("keyboard.txt", False),
+    ("src/__pycache__/credentials.cpython-311.pyc", False), ("secrets.py", False),
+    (".venv/Lib/site-packages/certifi/cacert.pem", False), ("node_modules/x/test.key", False),
+    ("deploy/secrets.yaml", True), ("gcp-credentials.json", True),
 ])
 def test_is_sensitive_name(name, expected):
     assert walker.is_sensitive_name(name) is expected

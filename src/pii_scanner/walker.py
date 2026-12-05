@@ -35,15 +35,26 @@ SENSITIVE_NAME_PATTERNS = (
     ".env", ".env.*", "*.env",
     "*.pem", "*.key", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.asc",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-    "credentials", "credentials.*", "*credentials*.json", "secrets.*", "*.secret", "*.secrets",
+    "credentials", "*credentials*.json", "*credentials*.y*ml", "*credentials*.toml", "*credentials*.ini",
+    "*credentials*.xml", "*credentials*.csv", "secrets.json", "secrets.y*ml", "secrets.toml", "secrets.ini",
+    "*.secret", "*.secrets",
     ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials", ".htpasswd", "*.tfstate", "*.tfvars",
 )
 # 見本として作られることが多く、それ自体は秘密を含まない名前
-_SENSITIVE_NAME_EXCEPTIONS = ("*.example", "*.sample", "*.template", "*.dist", "*.pub")
+_SENSITIVE_NAME_EXCEPTIONS = ("*.example", "*.sample", "*.template", "*.dist", "*.pub", "*.pyc")
+# 仮想環境、依存パッケージ、キャッシュのフォルダ。中にある鍵の名前のファイル（公開のCA証明書など）は
+# 利用者の秘密ではないため挙げない
+_THIRD_PARTY_DIRS = frozenset({
+    ".venv", "venv", "node_modules", "site-packages", "dist-packages", "__pycache__",
+    ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "vendor",
+})
 
 
 def is_sensitive_name(relpath: str) -> bool:
-    name = relpath.rsplit("/", 1)[-1].lower()
+    parts = relpath.lower().split("/")
+    if any(d in _THIRD_PARTY_DIRS for d in parts[:-1]):
+        return False
+    name = parts[-1]
     if any(fnmatch.fnmatchcase(name, p) for p in _SENSITIVE_NAME_EXCEPTIONS):
         return False
     return any(fnmatch.fnmatchcase(name, p) for p in SENSITIVE_NAME_PATTERNS)
