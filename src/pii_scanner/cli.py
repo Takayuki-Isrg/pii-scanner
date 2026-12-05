@@ -16,18 +16,19 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from pii_scanner import __version__
-from pii_scanner.aggregator import aggregate
+from pii_scanner.aggregator import aggregate, sort_key
 from pii_scanner.allowlist import apply_allowlist
 from pii_scanner.config import ConfigError, load_config
 from pii_scanner.models import ScanResult, Unscanned
 from pii_scanner.reader import read_file
 from pii_scanner.reporter import render_report
-from pii_scanner.rule_engine import detect
+from pii_scanner.rule_engine import detect, detect_in_path, mask_path
 from pii_scanner.walker import WalkError, enumerate_files
 
 EXIT_CLEAN, EXIT_FINDINGS, EXIT_ERROR, EXIT_UNSCANNED = 0, 1, 2, 3
@@ -79,9 +80,19 @@ def scan(root: Path, config_path: Path | None, started_at: datetime) -> ScanResu
             unscanned.append(Unscanned(relpath, f"検査中にエラーが発生したため検査していない（{type(e).__name__}）"))
             continue
         files_scanned += 1
+    # 3-2: ファイル名（相対パス）も検査する。GitHub に公開されるのは、検査したファイルと未検査のファイルの名前
+    for relpath in sorted(set(walk.files) | {u.path for u in unscanned}):
+        try:
+            findings.extend(detect_in_path(relpath, config.detection))
+        except Exception as e:
+            unscanned.append(Unscanned(relpath, f"ファイル名の検査中にエラーが発生した（{type(e).__name__}）"))
     # allowlist を先に適用してから統合する。統合は抑制されていない検出を優先して残すため、
     # 別カテゴリ向けの allowlist エントリが、同じ位置の別の検出を隠すことがない（FR-25、FR-51）
     merged = aggregate(apply_allowlist(findings, config.allowlist))
+    # レポートに書くパスは、ファイル名の中の値を伏せたものにする（3-2、M1）。allowlist の照合と統合は元のパスで行う
+    masked = _PathMasker(config)
+    merged = tuple(sorted((dataclasses.replace(f, path=masked(f.path)) for f in merged), key=sort_key))
+    unscanned = [dataclasses.replace(u, path=masked(u.path)) for u in unscanned]
     unscanned.sort(key=lambda u: (u.path, u.line or 0))
     return ScanResult(
         target_name=root.name,
@@ -93,6 +104,19 @@ def scan(root: Path, config_path: Path | None, started_at: datetime) -> ScanResu
         findings=tuple(merged),
         unscanned=tuple(unscanned),
     )
+
+
+class _PathMasker:
+    """パスごとに伏せた結果を覚えておく。"""
+
+    def __init__(self, config) -> None:
+        self._settings = config.detection
+        self._cache: dict[str, str] = {}
+
+    def __call__(self, path: str) -> str:
+        if path not in self._cache:
+            self._cache[path] = mask_path(path, self._settings)
+        return self._cache[path]
 
 
 def _write_report(out: Path, text: str, started_at: datetime) -> Path:

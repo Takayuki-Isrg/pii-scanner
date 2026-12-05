@@ -30,6 +30,7 @@ def test_finding_has_no_field_for_detected_value():
     assert names == {
         "path", "line_start", "line_end", "column", "category",
         "rule_id", "confidence", "source", "reason", "suppressed_by",
+        "location",  # 本文かファイル名か（3-2）。値ではなく場所の種類だけを持つ
     }
 
 

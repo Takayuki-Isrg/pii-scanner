@@ -35,6 +35,13 @@ class Confidence(Enum):
     LOW = "低"
 
 
+class Location(StrEnum):
+    """検出した場所。PATH はファイル名（対象フォルダからの相対パス）の中での検出（3-2）。"""
+
+    CONTENT = "content"
+    PATH = "path"
+
+
 class Source(StrEnum):
     """検出元（要件定義書 6.2節）。`llm` は Phase 2 で追加する。"""
 
@@ -47,6 +54,7 @@ class Finding:
 
     path は対象フォルダからの相対パス。行番号と列は1から数える。
     suppressed_by は、allowlist で抑制した場合のエントリの識別名（FR-51、FR-54）。
+    location が PATH の場合はファイル名の中での検出で、行は常に1、列はパスの中での位置（3-2）。
     """
 
     path: str
@@ -59,6 +67,7 @@ class Finding:
     source: Source
     reason: str
     suppressed_by: str | None = None
+    location: Location = Location.CONTENT
 
     def __post_init__(self) -> None:
         if self.line_start < 1 or self.column < 1:

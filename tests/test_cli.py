@@ -169,3 +169,41 @@ def test_exit_3_when_only_unscanned(dirs, capsys):
     (target / "image.bin").write_bytes(b"\x00\x01")
     assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_UNSCANNED
     assert len(list(out.iterdir())) == 1  # レポートは出す
+
+
+# --- ファイル名の検査と伏せ字（3-2） --------------------------------------------
+
+def test_secret_in_file_name_is_reported_and_masked(dirs, capsys):
+    from support.fakes_personal import fake_email
+    target, out = dirs
+    rng = random.Random(7)
+    token = fake_jwt(rng)
+    email = fake_email(rng)
+    (target / "keys").mkdir()
+    (target / "keys" / f"{token}.txt").write_text("hello\n", encoding="utf-8")
+    (target / f"backup-{email}.bin").write_bytes(b"\x00\x01")  # 未検査のファイルの名前も検査する
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_FINDINGS
+    report = next(out.iterdir()).read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    outputs = {"report": report, "stdout": captured.out, "stderr": captured.err}
+    assert find_leaks(outputs, [token, email], 8) == []
+    # メールアドレスのローカル部には「-」も使えるため、「backup-」もアドレスの一部として伏せる
+    assert "keys/[伏字].txt" in report and "[伏字].bin" in report
+    findings_section = report.split(" 2. 検出結果", 1)[1].split(" 3. 抑制済み", 1)[0]
+    assert findings_section.count("ファイル名") == 2
+    assert "A5_JWT" in findings_section and "B1_EMAIL" in findings_section
+    unscanned_section = report.split(" 4. 未検査", 1)[1]
+    assert "[伏字].bin" in unscanned_section
+
+
+def test_allowlist_can_suppress_file_name_finding(dirs, tmp_path, capsys):
+    from support.fakes_personal import fake_email
+    target, out = dirs
+    email = fake_email(random.Random(8))
+    name = f"{email}.md"
+    (target / name).write_text("x\n", encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[[allowlist]]\nname = "own"\npath = "{name}"\ncategory = "B1_EMAIL"\n', encoding="utf-8")
+    assert cli.main([str(target), "--out", str(out), "--config", str(config)]) == cli.EXIT_CLEAN
+    report = next(out.iterdir()).read_text(encoding="utf-8")
+    assert find_leaks({"report": report}, [email], 8) == []  # 抑制済みの欄でも伏せる

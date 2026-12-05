@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from pii_scanner.aggregator import sort_key
-from pii_scanner.models import Category, Confidence, Finding, ScanResult, Unscanned
+from pii_scanner.models import Category, Confidence, Finding, Location, ScanResult, Unscanned
 
 _HEAVY_RULE = "=" * 64
 _LIGHT_RULE = "-" * 64
@@ -131,13 +131,18 @@ def _line_label(f: Finding) -> str:
     return f"{f.line_start}-{f.line_end}"
 
 
+def _place_label(f: Finding) -> str:
+    """本文の検出は「行 12」、ファイル名の中の検出（3-2）は「ファイル名」。"""
+    return "ファイル名" if f.location is Location.PATH else f"行 {_line_label(f)}"
+
+
 def _location_columns(items: Sequence[Finding]) -> list[str]:
     """`#1  行 12  列 11` の部分を、ファイル内で桁をそろえて作る。"""
     num_width = len(f"#{len(items)}")
-    line_width = max(2, *(len(_line_label(f)) for f in items))
+    place_width = max(4, *(len(_place_label(f)) for f in items))
     col_width = max(2, *(len(str(f.column)) for f in items))
     return [
-        f"  {f'#{i}':<{num_width}}  行 {_line_label(f):<{line_width}}  列 {f.column:<{col_width}}"
+        f"  {f'#{i}':<{num_width}}  {_place_label(f):<{place_width}}  列 {f.column:<{col_width}}"
         for i, f in enumerate(items, start=1)
     ]
 

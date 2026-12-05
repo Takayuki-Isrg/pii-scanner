@@ -51,3 +51,22 @@ def test_findings_do_not_contain_detected_values(tmp_path):
 
 def test_no_findings_for_empty_text():
     assert detect("", "empty.txt") == []
+
+
+# --- ファイル名の検査と伏せ字（3-2） --------------------------------------------
+
+def test_detect_in_path_reports_location_path_with_column():
+    from pii_scanner.models import Location
+    from pii_scanner.rule_engine import detect_in_path
+    path = "docs/alice92@mailsrv.jp.txt"
+    found = detect_in_path(path)
+    assert [(f.location, f.line_start, f.column, f.category) for f in found] == [
+        (Location.PATH, 1, 6, Category.B1_EMAIL)]
+
+
+def test_mask_path_replaces_hits_with_fixed_marker():
+    from pii_scanner.rule_engine import MASK, mask_path
+    assert mask_path("src/app.py") == "src/app.py"
+    masked = mask_path("docs/alice92@mailsrv.jp and bob11@mailsrv.jp.txt")
+    assert masked == f"docs/{MASK} and {MASK}.txt"
+    assert "alice" not in masked and "mailsrv" not in masked
