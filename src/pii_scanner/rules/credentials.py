@@ -49,7 +49,26 @@ _SEPARATORS = re.compile(r"[\s_.\-]+")
 _BRACKETS = ("<>", "[]", "{}", "()")
 
 
+# 明確なプレースホルダを作る語（A4 で使う。3-4）。値をこれらの語だけに分けられ、かつ目印の語
+# （_PLACEHOLDER_MARKERS。your、here、example など）を1つ以上含むなら、「your_password_here」のような
+# 説明用の値とみなして除外する。目印のない値（password、db_password_value）は従来どおり確信度 低で検出する。
+# 1語でも別の語（数字や記号を含む語など）が混ざる値は、人が付けた実際のパスワードの可能性があるため除外しない。
+_PLACEHOLDER_WORDS = frozenset({
+    "your", "my", "the", "a", "an", "new", "own", "real", "actual", "secure", "strong",
+    "example", "sample", "dummy", "placeholder", "redacted", "changeme", "change", "me", "replaceme",
+    "replace", "with", "here", "this", "insert", "enter", "put", "set", "fill", "in", "goes",
+    "password", "passwd", "pass", "pwd", "passphrase", "secret", "token", "key", "api", "apikey",
+    "db", "database", "user", "username", "admin", "root", "app", "service", "account", "value",
+})
+_PLACEHOLDER_MARKERS = frozenset({
+    "your", "my", "the", "new", "example", "sample", "dummy", "placeholder", "redacted", "changeme",
+    "change", "replaceme", "replace", "here", "insert", "enter", "put", "fill", "goes",
+})
+_WORD_SPLIT = re.compile(r"[\s_.\-]+|(?<=[a-z0-9])(?=[A-Z])")
+
+
 def _is_placeholder(value: str) -> bool:
+    """A2・A3 で使う判定。明確なプレースホルダに加え、仮の値らしい語を含む値も除外する。"""
     v = value.strip()
     if not v:
         return True
@@ -63,6 +82,28 @@ def _is_placeholder(value: str) -> bool:
     if len(v) >= 2 and v[0] + v[-1] in _BRACKETS:
         return True
     return "..." in v or "…" in v or "***" in v
+
+
+def _is_clear_placeholder(value: str) -> bool:
+    """A4 で使う判定（3-4）。説明用の値だと明らかなものだけを真にする。
+
+    _is_placeholder のうち、「your で始まる」「example などを含む」だけに当たる値（Sample2024! など）は、
+    人が付けた実際のパスワードの可能性があるため偽にする（呼び出し側で確信度 低として検出する）。
+    """
+    v = value.strip()
+    if not v:
+        return True
+    norm = _SEPARATORS.sub("", v.lower())
+    if not norm or len(set(norm)) == 1 or norm in _PLACEHOLDER_EXACT:
+        return True
+    if len(v) >= 2 and v[0] + v[-1] in _BRACKETS:
+        return True
+    if "..." in v or "…" in v or "***" in v:
+        return True
+    words = [w.lower() for w in _WORD_SPLIT.split(v) if w]
+    is_x = lambda w: set(w) == {"x"}  # noqa: E731
+    return (all(w in _PLACEHOLDER_WORDS or is_x(w) for w in words)
+            and any(w in _PLACEHOLDER_MARKERS or is_x(w) for w in words))
 
 
 # 環境変数・シークレット管理の参照と、入力処理のコード。値のどこかに含まれていれば除外する。
@@ -195,7 +236,8 @@ def _find_putty_private_keys(text: str, settings: DetectionSettings) -> Iterator
 #   AWS         AKIA/ASIA + 英大文字・数字16文字（アクセスキーID。秘密アクセスキーは A3 で拾う）
 #   Slack       xoxb-/xoxp-/xoxa-/xoxr-/xoxs-/xoxo-/xoxe-（トークン）、Incoming Webhook の URL
 #   Discord     Webhook の URL（URL自体が投稿の権限を持つ）
-#   Stripe      sk_live_/rk_live_（本番の秘密キー、制限付きキー。テスト用キーは対象外）
+#   Stripe      sk_live_/rk_live_（本番の秘密キー、制限付きキー）。テスト用キー sk_test_/rk_test_ は
+#               実際の決済はできないが、アカウントの情報を読めるため確信度 低で検出する（3-7。暫定）
 #   Google      AIza + 35文字（APIキー）
 #   OpenAI      sk-proj-/sk-svcacct-/sk-admin-、旧形式 sk-（T3BlbkFJ を含む48文字）、
 #               それ以外の sk- + 英数字32文字以上（他社の形式の可能性もあるため確信度は中）
@@ -271,6 +313,10 @@ _A2_RULES: tuple[Rule, ...] = (
     _provider("R-A2-STRIPE-SECRET-KEY",
               r"(?<![A-Za-z0-9_])[sr]k_live_(?P<body>[A-Za-z0-9]{20,}+)(?![A-Za-z0-9_])",
               "Stripeの本番用の秘密キーの形式に一致した"),
+    _provider("R-A2-STRIPE-TEST-KEY",
+              r"(?<![A-Za-z0-9_])[sr]k_test_(?P<body>[A-Za-z0-9]{20,}+)(?![A-Za-z0-9_])",
+              "Stripeのテスト用の秘密キーの形式に一致した（実際の決済には使えない）",
+              lambda m: Confidence.LOW),
     _provider("R-A2-GOOGLE-API-KEY",
               r"(?<![A-Za-z0-9_-])AIza(?P<body>[A-Za-z0-9_-]{35})(?![A-Za-z0-9_-])",
               "GoogleのAPIキーの形式に一致した"),
@@ -456,16 +502,19 @@ def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Ma
 #
 # (1) キーと値の組: キー名が password / passwd / passphrase / pwd / パスワード を含むか、
 #     語に分けたとき pass または pw という語があるもの（passport、compass、bypass は対象外）。
-#     ただし、設定項目の名前に多い修飾語（_A4_KEY_EXCLUDE_WORDS。length、policy、hint など）を
-#     語として含むキーは、値がパスワードそのものではないため対象外（暫定。1-7 で実測して調整する）。
+#     設定項目の名前に多い修飾語（_A4_KEY_EXCLUDE_WORDS。length、policy、hint、file など）を
+#     語として含むキーは、値がパスワードそのものではない可能性が高いため、確信度 低で検出する
+#     （3-5。暫定実装。1-7 で実測して判断する）。このとき、数字だけの値（長さや回数の設定）は除外する。
 #     値が空でないリテラルなら検出する。
-#     除外: 空、プレースホルダ、マスク済み（***）、参照、入力処理のコード（getpass、input など）、
-#           関数呼び出し・属性・キーと同じ名前の値、ファイルパス・URL。
+#     除外: 空、明確なプレースホルダ（_is_clear_placeholder）、マスク済み（***）、参照、
+#           入力処理のコード（getpass、input など）、関数呼び出し・属性・キーと同じ名前の値、ファイルパス・URL。
+#     「your」で始まる値や example、sample などを含むだけの値（Sample2024! など）は除外せず、確信度 低（3-4）。
 #     確信度: 中。引用符のない値が識別子に見える（変数名の可能性）か、一般的な語（password など）
 #     なら低。見落としを避けるため、変数名に見えるだけでは除外しない（.env では引用符を付けないため）。
 # (2) 接続文字列: URL のユーザー情報（scheme の後の「ユーザー名、コロン、パスワード、@」）。
 #     パスワードの部分を検出する。
-#     確信度: 高（書式が明確なため）。一般的な語なら低。参照とプレースホルダは除外。
+#     確信度: 高（書式が明確なため）。一般的な語や、仮の値らしい語を含む値なら低。
+#     参照と明確なプレースホルダは除外。
 
 _A4_KEY_SUBSTRINGS = ("password", "passwd", "passphrase", "pwd", "パスワード")
 _A4_KEY_WORDS = frozenset({"pass", "pw"})
@@ -488,24 +537,32 @@ _CONNECTION = re.compile(
 _REASON_A4 = "パスワードを表すキーに、リテラルの値が設定されている"
 _REASON_A4_VARIABLE = "パスワードを表すキーに値が設定されているが、変数名の可能性がある"
 _REASON_A4_GENERIC = "パスワードを表すキーに値が設定されているが、仮の値の可能性がある"
+_REASON_A4_SETTING_KEY = "パスワードに関する設定項目の名前のキーに値が設定されている（パスワードそのものでない可能性）"
 _REASON_A4_URL = "接続文字列（URL）にパスワードが埋め込まれている"
 _REASON_A4_URL_GENERIC = "接続文字列（URL）にパスワードの欄があるが、仮の値の可能性がある"
 
 
-def _is_password_key(key: str) -> bool:
+_KEY_PASSWORD, _KEY_SETTING = "password", "setting"
+
+
+def _password_key_kind(key: str) -> str | None:
+    """パスワードのキーなら _KEY_PASSWORD、パスワードに関する設定項目の名前なら _KEY_SETTING。"""
     words = [w.lower() for w in _KEY_WORD_SPLIT.split(key) if w]
-    if any(w in _A4_KEY_EXCLUDE_WORDS for w in words):
-        return False
     low = key.lower()
-    return any(s in low for s in _A4_KEY_SUBSTRINGS) or any(w in _A4_KEY_WORDS for w in words)
+    if not (any(s in low for s in _A4_KEY_SUBSTRINGS) or any(w in _A4_KEY_WORDS for w in words)):
+        return None
+    if any(w in _A4_KEY_EXCLUDE_WORDS for w in words):
+        return _KEY_SETTING
+    return _KEY_PASSWORD
 
 
 def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterator[Match]:
     for key, start, end, quoted in _iter_assignments(text):
-        if not _is_password_key(key):
+        kind = _password_key_kind(key)
+        if kind is None:
             continue
         value = text[start:end]
-        if _is_reference(value) or _is_placeholder(value) or _PATH_OR_URL.match(value):
+        if _is_reference(value) or _is_clear_placeholder(value) or _PATH_OR_URL.match(value):
             continue
         if not quoted and _is_code(value, key):
             continue
@@ -513,7 +570,10 @@ def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterat
         # キーと同じ一般的な語（password など）は、弱いパスワードの可能性があるため下で「低」にする
         if quoted and _is_key_name(value, key) and value.lower() not in _GENERIC_VALUES:
             continue
-        if value.lower() in _GENERIC_VALUES:
+        if kind == _KEY_SETTING:
+            if not value.isdigit():  # 数字だけの値は長さや回数の設定
+                yield Match(start, end, Confidence.LOW, _REASON_A4_SETTING_KEY)
+        elif value.lower() in _GENERIC_VALUES or _is_placeholder(value):
             yield Match(start, end, Confidence.LOW, _REASON_A4_GENERIC)
         elif not quoted and (value.isalpha() or _VARIABLE_NAME.fullmatch(value)):
             yield Match(start, end, Confidence.LOW, _REASON_A4_VARIABLE)
@@ -524,9 +584,9 @@ def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterat
 def _find_connection_passwords(text: str, settings: DetectionSettings) -> Iterator[Match]:
     for m in _CONNECTION.finditer(text):
         pw = m.group("pw")
-        if _is_reference(pw) or _is_placeholder(pw):
+        if _is_reference(pw) or _is_clear_placeholder(pw):
             continue
-        if pw.lower() in _GENERIC_VALUES:
+        if pw.lower() in _GENERIC_VALUES or _is_placeholder(pw):
             yield Match(m.start("pw"), m.end("pw"), Confidence.LOW, _REASON_A4_URL_GENERIC)
         else:
             yield Match(m.start("pw"), m.end("pw"), Confidence.HIGH, _REASON_A4_URL)

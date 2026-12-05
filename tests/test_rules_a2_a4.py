@@ -106,7 +106,6 @@ def test_token_with_sequential_run_is_low():
         "AI" + "za" + "YOUR_GOOGLE_API_KEY_HERE_0000000000" + "\n",
         "xo" + "xb-" + "your-slack-bot-token" + "\n",
         "npm_" + "<your-npm-token-goes-here-placeholder>" + "\n",
-        "sk_test_" + "a1B2c3D4e5F6g7H8i9J0k1L2" + "\n",  # Stripe のテスト用キーは対象外
         "ghp_ の後に36文字が続く形式\n",
         "variable_ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" + "\n",  # 長い識別子の一部
         "AKIA12345\n",
@@ -115,6 +114,13 @@ def test_token_with_sequential_run_is_low():
 )
 def test_does_not_detect_placeholders_or_non_tokens(text):
     assert _a2(text) == []
+
+
+@pytest.mark.parametrize("prefix", ["sk" + "_test_", "rk" + "_test_"])
+def test_stripe_test_key_is_low(rng, prefix):
+    # テスト用キーは実際の決済には使えないが、アカウントの情報を読めるため確信度 低で検出する（3-7）
+    found = _a2("STRIPE_KEY=" + prefix + random_chars(rng, 24) + "\n")
+    assert _summary(found) == [(1, 12, Confidence.LOW, "R-A2-STRIPE-TEST-KEY")]
 
 
 def test_token_followed_by_more_word_characters_is_not_detected(rng):
@@ -328,7 +334,6 @@ def test_unquoted_identifier_like_value_is_low(text):
         "password = self.password\n",
         "def login(user, password=None):\n",
         "password_min_length = 8\n",
-        "passwordPolicy: strict\n",
         'PASSWORD_RESET_URL = "/accounts/reset/"\n',
         "password_file: /run/secrets/db_password\n",
         "passport_number: 12345678\n",
@@ -342,10 +347,50 @@ def test_unquoted_identifier_like_value_is_low(text):
         "git@github.com:org/repo.git\n",
         "パスワードは別途お知らせします。\n",
         '    A4_PASSWORD = "A4_PASSWORD"\n',
-        '_PASSWORD_SYMBOLS = "!#+-?^~"\n',
+        "password = your_password_here\n",
+        'DB_PASSWORD="<db-password>"\n',
+        "password: example-password\n",
+        "PASSWORD=xxxxxxxx\n",
+        "postgres://user:your_password@host/db\n",
     ],
 )
 def test_does_not_detect_non_passwords(text):
+    assert _a4(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password = Sample2024!\n",
+        'password: "yourname123"\n',
+        "DB_PASSWORD=MyExample#1\n",
+        "PASSWORD=changeme123\n",
+        "postgres://app:Sample2024!@db.internal/app\n",
+    ],
+)
+def test_values_merely_containing_placeholder_words_are_low(text):
+    # 「sample」「your」などを含むだけの値は、人が付けた実際のパスワードの可能性があるため、
+    # 除外せずに確信度 低で検出する（3-4）
+    assert [f.confidence for f in _a4(text)] == [Confidence.LOW]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "passwordPolicy: strict\n",
+        '_PASSWORD_SYMBOLS = "!#+-?^~"\n',
+        'password_text = "hunter2!"\n',
+        "admin_pass_form = Q7!kz\n",
+    ],
+)
+def test_setting_like_password_keys_are_low(text):
+    # 設定項目の名前に多い語を含むキーも、確信度 低で検出する（3-5。暫定）
+    assert _summary(_a4(text)) == [(1, _summary(_a4(text))[0][1], Confidence.LOW, "R-A4-PASSWORD")]
+    assert _a4(text)[0].reason.startswith("パスワードに関する設定項目")
+
+
+@pytest.mark.parametrize("text", ["password_min_length = 8\n", "PASSWORD_EXPIRE_DAYS=90\n"])
+def test_setting_like_password_keys_with_numbers_are_not_detected(text):
     assert _a4(text) == []
 
 
