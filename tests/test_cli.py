@@ -111,7 +111,8 @@ def test_error_inside_detection_is_recorded_as_unscanned_without_values(dirs, mo
         raise ValueError(text)  # 例外のメッセージに本文が入る最悪の場合
 
     monkeypatch.setattr(cli, "detect", broken_detect)
-    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_CLEAN
+    # 検査できなかったファイルがあるので「問題なし」(0) にはしない（3-1）
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_UNSCANNED
     captured = capsys.readouterr()
     report = next(out.iterdir()).read_text(encoding="utf-8")
     outputs = {"report": report, "stdout": captured.out, "stderr": captured.err}
@@ -151,3 +152,20 @@ def test_unexpected_error_prints_only_type_name(dirs, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert find_leaks({"stdout": captured.out, "stderr": captured.err}, corpus.canaries, 8) == []
     assert "RuntimeError" in captured.err
+
+
+@pytest.mark.parametrize(("active", "unscanned", "expected"), [
+    (0, 0, cli.EXIT_CLEAN),
+    (0, 2, cli.EXIT_UNSCANNED),
+    (1, 0, cli.EXIT_FINDINGS),
+    (1, 2, cli.EXIT_FINDINGS),  # 検出と未検査の両方なら、対応が必要な検出を優先する（2 > 1 > 3 > 0）
+])
+def test_exit_code_priority(active, unscanned, expected):
+    assert cli.exit_code(active, unscanned) == expected
+
+
+def test_exit_3_when_only_unscanned(dirs, capsys):
+    target, out = dirs
+    (target / "image.bin").write_bytes(b"\x00\x01")
+    assert cli.main([str(target), "--out", str(out)]) == cli.EXIT_UNSCANNED
+    assert len(list(out.iterdir())) == 1  # レポートは出す

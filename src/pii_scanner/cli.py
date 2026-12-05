@@ -2,7 +2,13 @@
 
 使い方: pii-scanner <対象フォルダ> --out <出力先フォルダ> [--config <設定ファイル>]
 
-終了コード（FR-65、暫定）: 0 = 抑制されていない検出なし、1 = 抑制されていない検出あり、2 = エラー。
+終了コード（FR-65。3-1 で決定）:
+    0 = 抑制されていない検出がなく、未検査もない
+    1 = 抑制されていない検出がある（未検査の有無は問わない）
+    2 = エラー（レポートを出していない）
+    3 = 抑制されていない検出はないが、未検査がある（検査できなかった部分があるため「問題なし」とはしない）
+  複数に当たるときの優先順位は 2 > 1 > 3 > 0。1 と 3 の両方に当たる場合は、対応が必要な検出を優先して 1 にする
+  （未検査の件数は標準出力とレポートに出る）。
 標準出力・標準エラー出力には、検査対象ファイルの内容を出さない（FR-43、NFR-02）。
 予期しない例外も、例外の型名だけを出す（例外のメッセージは値を含みうるため）。
 """
@@ -24,7 +30,7 @@ from pii_scanner.reporter import render_report
 from pii_scanner.rule_engine import detect
 from pii_scanner.walker import WalkError, enumerate_files
 
-EXIT_CLEAN, EXIT_FINDINGS, EXIT_ERROR = 0, 1, 2
+EXIT_CLEAN, EXIT_FINDINGS, EXIT_ERROR, EXIT_UNSCANNED = 0, 1, 2, 3
 
 
 class CliError(Exception):
@@ -138,7 +144,16 @@ def main(argv: list[str] | None = None) -> int:
     active = [f for f in result.findings if f.suppressed_by is None]
     print(f"レポート: {report_path}")
     print(f"検出 {len(active)} 件 / 抑制済み {len(result.findings) - len(active)} 件 / 未検査 {len(result.unscanned)} 件")
-    return EXIT_FINDINGS if active else EXIT_CLEAN
+    return exit_code(len(active), len(result.unscanned))
+
+
+def exit_code(active_findings: int, unscanned: int) -> int:
+    """検出と未検査の件数から終了コードを決める（優先順位 1 > 3 > 0。エラーの 2 は呼び出し側で返す）。"""
+    if active_findings:
+        return EXIT_FINDINGS
+    if unscanned:
+        return EXIT_UNSCANNED
+    return EXIT_CLEAN
 
 
 if __name__ == "__main__":

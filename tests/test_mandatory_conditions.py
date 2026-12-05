@@ -163,7 +163,7 @@ def test_unreadable_files_are_listed_as_unscanned_end_to_end(tmp_path):
     (target / "sjis.txt").write_bytes("設定".encode("cp932"))
     (target / "big.log").write_bytes(b"a" * (2 * 1024 * 1024 + 1))
     proc = _run(target, out)
-    assert proc.returncode in (0, 1)
+    assert proc.returncode == 3  # 検出はないが未検査がある（3-1）
     section = _unscanned_section(next(out.iterdir()).read_text(encoding="utf-8"))
     missing = [name for name in ("image.bin", "sjis.txt", "big.log") if name not in section]
     assert missing == [] and "ok.txt" not in section
