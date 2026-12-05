@@ -92,6 +92,26 @@ def test_b1_ignores_non_email(text):
     assert _b1(text) == []
 
 
+@pytest.mark.parametrize("after", ["/srv/repo", "~/backup", "./data", "team/repo.git", "repo.git", "C\\share"])
+def test_b1_ignores_scp_style_path_after_colon(rng, after):
+    # 「:」の後ろがパスに見えるなら scp 形式とみなす（3-3）
+    assert _b1(f"scp {fake_email(rng)}:{after}\n") == []
+
+
+@pytest.mark.parametrize("after", ["Q7!kz9pw", "123456", "hunter2"])
+def test_b1_email_followed_by_colon_and_non_path_is_low(rng, after):
+    # 漏えいしたアカウントの一覧に多い「メールアドレス:パスワード」の形は、確信度 低で検出する（3-3）
+    value = fake_email(rng)
+    text = f"{value}:{after}\n"
+    assert _b1(text) == [(1, 1, L, "R-B1-EMAIL")]
+
+
+def test_b1_email_followed_by_colon_and_space_is_high(rng):
+    value = fake_email(rng)
+    text = f"担当 {value}: 連絡はこちら\n"
+    assert _b1(text) == [(1, _col(text, value), H, "R-B1-EMAIL")]
+
+
 # --- B2 ---------------------------------------------------------------------
 
 def _b2(text):

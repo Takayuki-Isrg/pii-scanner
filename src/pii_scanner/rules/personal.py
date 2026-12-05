@@ -33,7 +33,11 @@ def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
 #   - TLD がファイルの拡張子（png、js など）のもの。`icon@2x.png` のような画像名を除く。
 #     ここに挙げた拡張子はどれも実在の TLD ではないため、見落としは生じない
 #   - `ssh://git@host/...` のような URL の利用者部分（直前が「://」）
-#   - scp 形式の `git@host:path`（直後が「:」と空白以外の文字）
+#   - scp 形式の `git@host:path`。直後の「:」に続く文字列がパスに見えるもの（3-3）:
+#     「/」か「\\」を含む、「~」か「.」で始まる、または「.git」で終わる
+# 確信度 低（3-3。暫定）:
+#   - 直後に「:」と、パスに見えない文字列が続くもの（`alice@mail.jp:hunter2` のような、
+#     漏えいしたアカウントの一覧に多い「メールアドレス:パスワード」の形）
 #   - npm のスコープ `@types/node` は「@」の前にローカル部がないため、正規表現に一致しない
 # 確信度: 上記の除外に当たらないものはすべて高。
 # 正規表現: ローカル部は区切りの直後からだけ始め（後読み）、各部分の長さに上限を付けて、
@@ -49,6 +53,9 @@ _RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
 _RESERVED_TLDS = frozenset({"example", "test", "invalid", "localhost"})
 _NOREPLY_LOCALS = frozenset({"noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply"})
 _NOREPLY_DOMAINS = frozenset({"users.noreply.github.com"})
+_AFTER_COLON = re.compile(r"[^\s'\"`,;()\[\]<>]{1,256}")
+_REASON_B1 = "メールアドレスの形式に一致した"
+_REASON_B1_COLON = "メールアドレスの形式に一致した。直後に「:」と文字列が続く（アカウントとパスワードの組、またはscp形式の可能性）"
 _FILE_EXTENSION_TLDS = frozenset({
     "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico", "avif", "tif", "tiff",
     "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "map", "lock",
@@ -73,10 +80,19 @@ def _find_emails(text: str, settings: DetectionSettings) -> Iterator[Match]:
             continue
         if text[max(0, m.start() - 3):m.start()] == "://":
             continue  # URL の利用者部分
-        after = text[m.end():m.end() + 2]
-        if len(after) == 2 and after[0] == ":" and not after[1].isspace():
-            continue  # scp 形式（user@host:path）
-        yield Match(m.start(), m.end(), Confidence.HIGH, "メールアドレスの形式に一致した")
+        if text.startswith(":", m.end()):
+            rest = _AFTER_COLON.match(text, m.end() + 1)
+            if rest is not None:
+                if _looks_like_scp_path(rest.group()):
+                    continue  # scp 形式（user@host:path）
+                yield Match(m.start(), m.end(), Confidence.LOW, _REASON_B1_COLON)
+                continue
+        yield Match(m.start(), m.end(), Confidence.HIGH, _REASON_B1)
+
+
+def _looks_like_scp_path(value: str) -> bool:
+    """「:」の後ろの文字列が、scp 形式のパスに見えるか（3-3）。"""
+    return "/" in value or "\\" in value or value[0] in "~." or value.endswith(".git")
 
 
 # --- B2 電話番号（日本の形式のみ） -------------------------------------------
