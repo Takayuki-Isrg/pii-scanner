@@ -33,6 +33,8 @@ def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
 #   - TLD がファイルの拡張子（png、js など）のもの。`icon@2x.png` のような画像名を除く。
 #     ここに挙げた拡張子はどれも実在の TLD ではないため、見落としは生じない
 #   - `ssh://git@host/...` のような URL の利用者部分（直前が「://」）
+#   - 接続文字列 `postgresql://app:<パスワード>@host/db` のパスワード部分（直前が「スキーム://利用者:」）。
+#     パスワードとホスト名がメールアドレスの形に見えるだけなので、A4 だけで報告する
 #   - scp 形式の `git@host:path`。直後の「:」に続く文字列がパスに見えるもの（3-3）:
 #     「/」か「\\」を含む、「~」か「.」で始まる、または「.git」で終わる
 # 確信度 低（3-3。暫定）:
@@ -54,6 +56,11 @@ _RESERVED_TLDS = frozenset({"example", "test", "invalid", "localhost"})
 _NOREPLY_LOCALS = frozenset({"noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply"})
 _NOREPLY_DOMAINS = frozenset({"users.noreply.github.com"})
 _AFTER_COLON = re.compile(r"[^\s'\"`,;()\[\]<>]{1,256}")
+# 直前が「スキーム://利用者:パスワードの前半」（postgresql://app:…@db.internal など）。
+# パスワードに「!」「#」などがあると、メールアドレスのローカル部はその後ろから始まるため、前半も許す。
+# 利用者名は「/@:」と空白を、パスワードは「/@」と空白を含まない
+_URL_USERINFO_BEFORE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,31}://[^\s/@:]{0,128}:[^\s/@]{0,128}$")
+_USERINFO_WINDOW = 32 + 3 + 128 + 1 + 128
 _REASON_B1 = "メールアドレスの形式に一致した"
 _REASON_B1_COLON = "メールアドレスの形式に一致した。直後に「:」と文字列が続く（アカウントとパスワードの組、またはscp形式の可能性）"
 _FILE_EXTENSION_TLDS = frozenset({
@@ -80,6 +87,8 @@ def _find_emails(text: str, settings: DetectionSettings) -> Iterator[Match]:
             continue
         if text[max(0, m.start() - 3):m.start()] == "://":
             continue  # URL の利用者部分
+        if _URL_USERINFO_BEFORE.search(text, max(0, m.start() - _USERINFO_WINDOW), m.start()):
+            continue  # URL の「利用者:パスワード@ホスト」のパスワード部分（A4 で検出する）
         if text.startswith(":", m.end()):
             rest = _AFTER_COLON.match(text, m.end() + 1)
             if rest is not None:

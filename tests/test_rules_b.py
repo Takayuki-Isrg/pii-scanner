@@ -92,6 +92,20 @@ def test_b1_ignores_non_email(text):
     assert _b1(text) == []
 
 
+@pytest.mark.parametrize("password", ["Xk29fjq83Lz", "Xk29!fjq83Lz", "Xk2#9fj%q83&Lz", "a.b-c_d"])
+@pytest.mark.parametrize("scheme", ["postgresql", "mongodb+srv", "redis", "amqp"])
+def test_b1_ignores_password_and_host_in_connection_string(scheme, password):
+    # 「利用者:パスワード@ホスト」はメールアドレスの形に見えるが、A4 だけで報告する（1-7 の評価で見つけた誤検出）
+    text = f"DATABASE_URL={scheme}://app:{password}@cluster0.ab1cd.mongodb.net/prod\n"
+    assert _b1(text) == []
+
+
+def test_b1_detects_email_in_url_query_after_path(rng):
+    value = fake_email(rng)
+    text = f"https://forms.internal:8443/contact?from={value}\n"
+    assert [s[1] for s in _b1(text)] == [_col(text, value)]
+
+
 @pytest.mark.parametrize("after", ["/srv/repo", "~/backup", "./data", "team/repo.git", "repo.git", "C\\share"])
 def test_b1_ignores_scp_style_path_after_colon(rng, after):
     # 「:」の後ろがパスに見えるなら scp 形式とみなす（3-3）
