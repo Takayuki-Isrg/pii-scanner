@@ -214,6 +214,42 @@ def test_base64_value_starting_with_slash_is_detected(rng):
             assert found == 1
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 1-7 で Python の標準ライブラリなどを検査したときに多かった誤検出の形
+        "keyword_only = arg_names[pos_count:pos_count + keyword_only_count]\n",
+        "scoped_items_by_argkey = items_by_argkey[scope]\n",
+        "keyword.value = self.variables_overwrite[self.scope][id]\n",
+        "    pointer_tokens: list[torch.Tensor],\n",
+        "client_secret: Optional[SecretStr] = None\n",
+        "pattern_matcher_pass = POST_GRAD_PATTERNS[pass_name]\n",
+        "POSITIONAL_OR_KEYWORD = _POSITIONAL_OR_KEYWORD_VALUE_X\n",
+        "keyboard_layout_name = 'jp106-keyboard-layout-x'\n",
+        "token_type = 'bare-quoted-string'\n",
+        '_TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"\n',
+    ],
+)
+def test_code_and_word_values_found_in_real_code_are_not_detected(text):
+    assert _a3(text) == []
+
+
+def test_hyphenated_hex_like_value_is_still_detected():
+    found = len(_a3("api_token = 'a3f9c2e8-b7e1d4f0-c9a2b6e3-d1f8a7c4'\n"))
+    assert found == 1  # 各部分に数字がある値は、語をつないだ値とはみなさない
+
+
+@pytest.mark.parametrize("text", ["password = auth[2]\n", "self.password = config['password']\n"])
+def test_subscript_password_values_are_low(text):
+    assert [f.confidence for f in _a4(text)] == [Confidence.LOW]
+
+
+def test_unquoted_password_with_bracket_is_still_detected(rng):
+    # .env では引用符を付けないため、「[」を含むパスワードを変数の添字とみなして除外しない
+    found = _a4("DB_PASSWORD=Xk2[9fjq83Lz\n") + _a4("DB_PASSWORD=hunter[2]x9\n")
+    assert len(found) == 2
+
+
 def test_private_key_embedded_in_json_is_reported_only_by_a1(rng):
     body = random_chars(rng, 64, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
     text = f'  "private_key": "-----BEGIN PRIVATE KEY-----\\n{body}\\n{body[::-1]}\\n-----END PRIVATE KEY-----\\n",\n'

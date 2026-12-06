@@ -410,6 +410,13 @@ _VARIABLE_NAME = re.compile(
     r"|(?:[A-Z][a-z]{2,}+){2,}+"               # PascalCase
 )
 _CODE_WORDS = frozenset({"self", "this", "cls", "lambda", "new", "await", "function"})
+# 添字や型引数（arg_names[i]、config['password']、list[torch.Tensor]、Optional[str]、PATTERNS[name]）。
+# 「[」の前が、小文字の識別子・属性・PascalCase の語・UPPER_SNAKE_CASE のときだけコードとみなす
+# （Xk2[… のようなランダムな値は除外しない）。1-7 で実在のコードを検査したとき、A3 の誤検出の約8割がこの形だった。
+# A3 では除外し、A4 では除外せず確信度 低にする（.env の引用符のないパスワードに「[」が入ることがあるため）
+_SUBSCRIPT = re.compile(
+    r"(?:[a-z_][a-z0-9_]*+|[A-Za-z_]\w*+(?:\.[A-Za-z_]\w*+)++|(?:[A-Z][a-z]++)++|[A-Z][A-Z0-9]*+(?:_[A-Z0-9]++)++)\["
+)
 
 
 def _key_tail(key: str) -> str:
@@ -467,9 +474,14 @@ def _looks_like_path_or_url(value: str) -> bool:
 # 確信度: 中（キー名と値の性質からの推定のため）。検出位置は値の先頭。
 # 値全体が A2（既知の形式）や A5（JWT）に当たる場合は、そちらだけが報告する（_covered_by_specific_rule）。
 
-_A3_KEY = re.compile(r"secret|token|key|credential", re.IGNORECASE)
+# keyword、keyboard などは「key」を含むが秘密情報のキーではない（1-7 の実測で誤検出が多かった）
+_A3_KEY = re.compile(r"secret|token|key(?!word|board|stroke|frame|press|note|pad)|credential", re.IGNORECASE)
 _HASH_VALUE = re.compile(r"(?:sha\d*+|md5)[-:]", re.IGNORECASE)
-_WORDLIKE = re.compile(r"[a-z][a-z0-9]*+(?:[._][a-z][a-z0-9]*+)++|[A-Z][A-Z0-9]*+(?:_[A-Z][A-Z0-9]*+)++")
+# 語をつないだだけの値（翻訳キー、定数名、bare-quoted-string、urn:ietf:params:oauth:grant-type:token-exchange）。
+# 「-」「:」でつなぐ形は、各部分が英小文字だけのときに限る（a3f9c2-b7e1d4 のような値を除外しないため）
+_WORDLIKE = re.compile(
+    r"[a-z][a-z0-9]*+(?:[._][a-z][a-z0-9]*+)++|[A-Z][A-Z0-9]*+(?:_[A-Z][A-Z0-9]*+)++|[a-z]++(?:[-:][a-z]++)++"
+)
 _WHITESPACE_PIECE = re.compile(r"\S++")
 _REASON_A3 = "秘密情報を表すキーに、長くランダムな値が設定されている"
 _PRIVATE_KEY_IN_VALUE = "PRIVATE KEY-----"
@@ -512,7 +524,7 @@ def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Ma
         value = text[start:end]
         if _is_reference(value) or _PRIVATE_KEY_IN_VALUE in value:
             continue  # JSON などに埋め込まれた秘密鍵は A1 が報告する
-        if not quoted and (_is_code(value, key) or _VARIABLE_NAME.fullmatch(value)):
+        if not quoted and (_is_code(value, key) or _VARIABLE_NAME.fullmatch(value) or _SUBSCRIPT.match(value)):
             continue
         piece = max(_WHITESPACE_PIECE.finditer(value), key=lambda p: len(p.group()), default=None)
         if piece is None:
@@ -608,7 +620,7 @@ def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterat
                 yield Match(start, end, Confidence.LOW, _REASON_A4_SETTING_KEY)
         elif value.lower() in _GENERIC_VALUES or _is_placeholder(value):
             yield Match(start, end, Confidence.LOW, _REASON_A4_GENERIC)
-        elif not quoted and (value.isalpha() or _VARIABLE_NAME.fullmatch(value)):
+        elif not quoted and (value.isalpha() or _VARIABLE_NAME.fullmatch(value) or _SUBSCRIPT.match(value)):
             yield Match(start, end, Confidence.LOW, _REASON_A4_VARIABLE)
         else:
             yield Match(start, end, Confidence.MEDIUM, _REASON_A4)
