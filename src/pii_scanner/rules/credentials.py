@@ -430,6 +430,23 @@ def _is_key_name(value: str, key: str) -> bool:
 
 
 _PATH_OR_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*+://|/|~/|\.\.?/|[A-Za-z]:[\\/]")
+_RANDOM_SEGMENT_MIN = 16
+
+
+def _looks_like_path_or_url(value: str) -> bool:
+    """値が URL やファイルパスに見えるか。
+
+    base64 の値（AWS の秘密アクセスキーなど）は「/」で始まりうる。「/」で区切った部分に、英大文字・小文字・
+    数字が混ざった長い部分（16文字以上）があれば、パスではなくランダムな値とみなす（評価で見つけた見逃し）。
+    """
+    if _PATH_OR_URL.match(value) is None:
+        return False
+    if value.startswith("/"):
+        for segment in value.split("/"):
+            if (len(segment) >= _RANDOM_SEGMENT_MIN and any(c.isupper() for c in segment)
+                    and any(c.islower() for c in segment) and any(c.isdigit() for c in segment)):
+                return False
+    return True
 
 
 # --- A3 汎用の Secret Key・トークン -----------------------------------------
@@ -444,6 +461,8 @@ _PATH_OR_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*+://|/|~/|\.\.?/|[A-Za-z]:[\
 #     キーはそもそもキー名の条件に当たらない
 #   - URL やファイルパス（token_url、key_file など。URL のクエリにある token=… は別の組として読む）
 #   - ASCII 以外の文字を含む値（日本語の文など。秘密の値は ASCII で作られるため）
+#   - 秘密鍵のブロックを含む値（サービスアカウントの JSON の private_key など。A1 が報告する）
+# エントロピーのしきい値: 16進数だけの値（英字と数字の両方を含むもの）は secret_min_entropy − 0.5（暫定。_min_entropy）。
 # 引用符で囲まれた値に空白があるときは、空白で区切った最も長い部分を値とみなす（"Bearer <値>" など）。
 # 確信度: 中（キー名と値の性質からの推定のため）。検出位置は値の先頭。
 # 値全体が A2（既知の形式）や A5（JWT）に当たる場合は、そちらだけが報告する（_covered_by_specific_rule）。
@@ -453,6 +472,7 @@ _HASH_VALUE = re.compile(r"(?:sha\d*+|md5)[-:]", re.IGNORECASE)
 _WORDLIKE = re.compile(r"[a-z][a-z0-9]*+(?:[._][a-z][a-z0-9]*+)++|[A-Z][A-Z0-9]*+(?:_[A-Z][A-Z0-9]*+)++")
 _WHITESPACE_PIECE = re.compile(r"\S++")
 _REASON_A3 = "秘密情報を表すキーに、長くランダムな値が設定されている"
+_PRIVATE_KEY_IN_VALUE = "PRIVATE KEY-----"
 
 
 def _covered_by_specific_rule(candidate: str, settings: DetectionSettings) -> bool:
@@ -472,13 +492,26 @@ def _shannon_entropy(value: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in Counter(value).values())
 
 
+# 16進数の値は1文字あたり最大4ビットしかなく、ランダムな値でも 3.5 を下回ることが多い
+# （評価: 32文字のランダムな16進数の約20%が 3.5 未満）。16進数だけの値はしきい値を下げる（暫定）。
+# 数字だけの値（ID、時刻など）は対象にしないため、英字（a〜f）と数字の両方を含むものに限る。
+_HEX_VALUE = re.compile(r"(?=[^a-fA-F]*+[a-fA-F])(?=\D*+\d)[0-9a-fA-F]++")
+_HEX_ENTROPY_OFFSET = 0.5
+
+
+def _min_entropy(candidate: str, settings: DetectionSettings) -> float:
+    if _HEX_VALUE.fullmatch(candidate):
+        return settings.secret_min_entropy - _HEX_ENTROPY_OFFSET
+    return settings.secret_min_entropy
+
+
 def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Match]:
     for key, start, end, quoted in _iter_assignments(text):
         if _A3_KEY.search(key) is None:
             continue
         value = text[start:end]
-        if _is_reference(value):
-            continue
+        if _is_reference(value) or _PRIVATE_KEY_IN_VALUE in value:
+            continue  # JSON などに埋め込まれた秘密鍵は A1 が報告する
         if not quoted and (_is_code(value, key) or _VARIABLE_NAME.fullmatch(value)):
             continue
         piece = max(_WHITESPACE_PIECE.finditer(value), key=lambda p: len(p.group()), default=None)
@@ -489,9 +522,9 @@ def _find_generic_secrets(text: str, settings: DetectionSettings) -> Iterator[Ma
                 or len(candidate) < settings.secret_min_length
                 or _is_placeholder(candidate)
                 or _HASH_VALUE.match(candidate)
-                or _PATH_OR_URL.match(candidate)
+                or _looks_like_path_or_url(candidate)
                 or (quoted and (_WORDLIKE.fullmatch(candidate) or _is_key_name(candidate, key)))
-                or _shannon_entropy(candidate) < settings.secret_min_entropy):
+                or _shannon_entropy(candidate) < _min_entropy(candidate, settings)):
             continue
         if _covered_by_specific_rule(candidate, settings):
             continue
@@ -562,7 +595,7 @@ def _find_password_assignments(text: str, settings: DetectionSettings) -> Iterat
         if kind is None:
             continue
         value = text[start:end]
-        if _is_reference(value) or _is_clear_placeholder(value) or _PATH_OR_URL.match(value):
+        if _is_reference(value) or _is_clear_placeholder(value) or _looks_like_path_or_url(value):
             continue
         if not quoted and _is_code(value, key):
             continue

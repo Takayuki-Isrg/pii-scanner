@@ -189,6 +189,39 @@ def test_short_or_low_entropy_values_are_not_detected(rng):
     assert _a3("api_key = 'aabbaabbaabbaabbaabb'\n") == []
 
 
+def test_random_hex_value_below_general_threshold_is_detected(rng):
+    # 16進数は1文字あたり最大4ビット。ランダムな値でも 3.5 を下回るため、しきい値を下げる（1-7 の評価で見つけた見逃し）
+    for _ in range(200):
+        value = random_chars(rng, 32, "0123456789abcdef")
+        if any(c.isalpha() for c in value) and any(c.isdigit() for c in value):
+            found = len(_a3(f"APP_SECRET={value}\n"))  # 失敗時のメッセージに値を出さない
+            assert found == 1
+    low = "034b38025b09534bd823945400920454"  # エントロピー約 3.02
+    assert len(_a3(f"APP_SECRET={low}\n")) == 1
+    assert _a3(f"APP_SECRET={low}\n", DetectionSettings(secret_min_entropy=3.6)) == []  # 設定から 0.5 下げた値を使う
+
+
+def test_digit_only_values_keep_general_threshold():
+    assert _a3("api_key = '4839201746352819'\n") == []  # 数字だけ（ID や時刻）は下げない
+
+
+def test_base64_value_starting_with_slash_is_detected(rng):
+    # AWS の秘密アクセスキーなど、base64 の値は「/」で始まりうる。パスとみなして除外しない
+    for _ in range(50):
+        value = "/" + random_chars(rng, 39, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+        if len(max(value.split("/"), key=len)) >= 16:
+            found = len(_a3(f"aws_secret_access_key = {value}\n"))  # 失敗時のメッセージに値を出さない
+            assert found == 1
+
+
+def test_private_key_embedded_in_json_is_reported_only_by_a1(rng):
+    body = random_chars(rng, 64, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    text = f'  "private_key": "-----BEGIN PRIVATE KEY-----\\n{body}\\n{body[::-1]}\\n-----END PRIVATE KEY-----\\n",\n'
+    cats = {f.category for f in detect(text, "x.json", DetectionSettings())}
+    assert Category.A3_GENERIC_SECRET not in cats
+    assert Category.A1_PRIVATE_KEY in cats
+
+
 @pytest.mark.parametrize(
     "text",
     [
