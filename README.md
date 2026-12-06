@@ -56,8 +56,8 @@ pii-scanner C:\work\my-project --out C:\work\reports
 |---|---|
 | A1_PRIVATE_KEY | 秘密鍵（PEM、OpenSSH、PGP、PuTTY） |
 | A2_PROVIDER_TOKEN | 形式が決まっているトークン（GitHub、GitLab、AWS のアクセスキーID、Slack、Google、OpenAI、Anthropic、Stripe、Hugging Face、npm、PyPI、SendGrid、Discord など） |
-| A3_GENERIC_SECRET | `secret`、`token`、`key`、`credential` を含むキーに設定された、長くランダムな値 |
-| A4_PASSWORD | パスワードを表すキーに設定された値、接続文字列（`postgresql://user:<パスワード>@host` など）のパスワード |
+| A3_GENERIC_SECRET | `secret`、`token`、`key`、`credential` を含むキーに設定された、長くランダムな値。`Authorization: Bearer` の後ろの値 |
+| A4_PASSWORD | パスワードを表すキーに設定された値、接続文字列（`postgresql://user:<パスワード>@host` など）のパスワード、`.netrc` の形式のパスワード |
 | A5_JWT | JWT |
 | B1_EMAIL | メールアドレス（`example.com` などの予約ドメインと noreply 系を除く） |
 | B2_PHONE | 日本の電話番号（固定・携帯・IP電話） |
@@ -115,7 +115,7 @@ allowlist には値を書けません。設定ファイル自体が機密情報�
 - 氏名と住所は、このバージョンでは検査しません。
 - クレジットカード番号は、このバージョンでは検査しません。
 - 全角の数字や記号で書かれた電話番号・メールアドレス、国際形式の電話番号、IPv6 アドレスは検出しません。
-- `Authorization: Bearer <値>`、`.netrc` の `password <値>`、コマンドラインの `-p<値>` などの書き方は検出しない場合があります。
+- コマンドラインの `mysql -p<値>` のように、キー名のないパスワードは検出しません。
 - 検出は正規表現とエントロピーによる推定です。依存パッケージやテストデータを含むフォルダでは、誤検出が多くなることがあります。
 
 ## 開発
