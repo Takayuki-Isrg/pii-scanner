@@ -250,6 +250,81 @@ def test_unquoted_password_with_bracket_is_still_detected(rng):
     assert len(found) == 2
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Authorization: Bearer {}\n",
+        "curl -H 'Authorization: Bearer {}' https://api.internal/v1\n",
+        '{{"headers": {{"Authorization": "bearer {}"}}}}\n',
+    ],
+)
+def test_bearer_token_is_detected(rng, template):
+    # 7-1: キー名の条件に当たらない Authorization ヘッダの値も A3 で検出する
+    value = fake_secret(rng, 40)
+    text = template.format(value)
+    found = _a3(text)
+    assert [(f.column, f.confidence) for f in found] == [(text.index(value) + 1, Confidence.MEDIUM)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'headers = {"Authorization": f"Bearer {token}"}\n',
+        'headers["Authorization"] = "Bearer " + token\n',
+        "Authorization: Bearer ${API_TOKEN}\n",
+        "Authorization: Bearer <token>\n",
+        "Authorization: Bearer YOUR_ACCESS_TOKEN_HERE\n",
+        "Use a Bearer token for authentication.\n",
+        "Authorization: Bearer xxxxxxxxxxxxxxxxxxxxxxxx\n",
+    ],
+)
+def test_bearer_references_and_placeholders_are_not_detected(text):
+    assert _a3(text) == []
+
+
+def test_bearer_value_of_known_format_is_reported_only_by_specific_rule(rng):
+    text = f"Authorization: Bearer {fake_jwt(rng)}\n"
+    cats = {f.category for f in detect(text, "x.http", DetectionSettings())}
+    assert Category.A5_JWT in cats and Category.A3_GENERIC_SECRET not in cats
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "machine api.internal login deploy password {}\n",
+        "machine api.internal\n  login deploy\n  password {}\n",
+        "machine api.internal password {} login deploy\n",
+    ],
+)
+def test_netrc_password_is_detected(rng, template):
+    # 7-2: .netrc の形式（machine から始まる並び）のパスワード
+    value = fake_password(rng)
+    text = template.format(value)
+    found = [f for f in _a4(text) if f.rule_id == "R-A4-NETRC"]
+    assert [f.confidence for f in found] == [Confidence.MEDIUM]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Enter your password below and click OK.\n",
+        "The password field must not be empty.\n",
+        "machine api.internal login deploy password ${NETRC_PASSWORD}\n",
+        "machine api.internal login deploy password <password>\n",
+        "mysql -u root -pXk29fjq83Lz app\n",  # -p<値> は対象外（制約事項）
+    ],
+)
+def test_netrc_like_text_without_netrc_form_is_not_detected(text):
+    assert [f for f in _a4(text) if f.rule_id == "R-A4-NETRC"] == []
+
+
+def test_netrc_and_bearer_long_inputs_finish_quickly():
+    for text in ("machine " * 50000, "machine a login " * 50000, "Bearer " * 100000, "bearer a" * 100000):
+        start = time.perf_counter()
+        detect(text + "\n", "x.txt", DetectionSettings())
+        assert time.perf_counter() - start < 2.0
+
+
 def test_private_key_embedded_in_json_is_reported_only_by_a1(rng):
     body = random_chars(rng, 64, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
     text = f'  "private_key": "-----BEGIN PRIVATE KEY-----\\n{body}\\n{body[::-1]}\\n-----END PRIVATE KEY-----\\n",\n'

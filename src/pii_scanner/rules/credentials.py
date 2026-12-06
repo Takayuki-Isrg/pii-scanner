@@ -668,6 +668,57 @@ def _find_jwts(text: str, settings: DetectionSettings) -> Iterator[Match]:
                         "JWTの形式（3つの部分）に一致した")
 
 
+# --- A3 Bearer トークン（7-1。2026-12-06 決定） ------------------------------
+#
+# HTTP の Authorization ヘッダの形 `Bearer <値>`（README の curl の例、HTTP のログなど）。キー名の条件に
+# 当たらないため、A3 のキーと値の組とは別に読む。値の条件（長さ、エントロピー、プレースホルダ、参照）は A3 と同じ。
+# 値全体が A2・A5 の形式に当たる場合はそちらだけが報告する。確信度: 中。
+# `f"Bearer {token}"`、`"Bearer " + token`、`Bearer ${TOKEN}`、`Bearer token`（文中の語）は値の条件に当たらない。
+
+_BEARER = re.compile(r"(?i)(?<![\w-])bearer[ \t]++(?P<v>[A-Za-z0-9\-._~+/]++=*+)")
+_REASON_A3_BEARER = "Authorizationヘッダの形式（Bearer）で、長くランダムな値が書かれている"
+
+
+def _find_bearer_tokens(text: str, settings: DetectionSettings) -> Iterator[Match]:
+    generic_spans: set[tuple[int, int]] | None = None  # キーと値の組の A3 が同じ範囲を報告するなら重ねない
+    for m in _BEARER.finditer(text):
+        value = m.group("v")
+        if (len(value) < settings.secret_min_length
+                or _is_reference(value) or _is_placeholder(value)
+                or _shannon_entropy(value) < _min_entropy(value, settings)
+                or _covered_by_specific_rule(value, settings)):
+            continue
+        if generic_spans is None:
+            generic_spans = {(g.start, g.end) for g in _find_generic_secrets(text, settings)}
+        if (m.start("v"), m.end("v")) in generic_spans:
+            continue
+        yield Match(m.start("v"), m.end("v"), Confidence.MEDIUM, _REASON_A3_BEARER)
+
+
+# --- A4 .netrc の形式（7-2。2026-12-06 決定） --------------------------------
+#
+# `machine <ホスト> [login <名前>] password <値>`。項目は空白・改行で区切られ、複数行に分かれることもある。
+# 「password <値>」だけの文（英文の説明など）と区別するため、machine で始まる並びに限る。
+# 値の除外は A4 と同じ（参照、明確なプレースホルダ）。確信度: 中。仮の値らしい値は低。
+# コマンドラインの `-p<値>`（mysql など）は対象外（制約事項に書く）。
+
+_NETRC = re.compile(
+    r"(?<![\w-])machine[ \t\r\n]++\S++(?:[ \t\r\n]++(?:login|account|port)[ \t\r\n]++\S++){0,3}"
+    r"[ \t\r\n]++password[ \t\r\n]++(?P<pw>\S++)"
+)
+_REASON_A4_NETRC = ".netrc の形式（machine、password の並び）でパスワードが書かれている"
+
+
+def _find_netrc_passwords(text: str, settings: DetectionSettings) -> Iterator[Match]:
+    for m in _NETRC.finditer(text):
+        pw = m.group("pw")
+        if _is_reference(pw) or _is_clear_placeholder(pw):
+            continue
+        weak = pw.lower() in _GENERIC_VALUES or _is_placeholder(pw)
+        yield Match(m.start("pw"), m.end("pw"), Confidence.LOW if weak else Confidence.MEDIUM,
+                    _REASON_A4_GENERIC if weak else _REASON_A4_NETRC)
+
+
 RULES: tuple[Rule, ...] = (
     Rule("R-A1-PRIVATE-KEY", Category.A1_PRIVATE_KEY, _find_private_keys),
     Rule("R-A1-PGP-PRIVATE-KEY", Category.A1_PRIVATE_KEY, _find_pgp_private_keys),
@@ -675,6 +726,8 @@ RULES: tuple[Rule, ...] = (
     *_A2_RULES,
     Rule("R-A3-GENERIC-SECRET", Category.A3_GENERIC_SECRET, _find_generic_secrets),
     Rule("R-A4-PASSWORD", Category.A4_PASSWORD, _find_password_assignments),
+    Rule("R-A3-BEARER-TOKEN", Category.A3_GENERIC_SECRET, _find_bearer_tokens),
     Rule("R-A4-CONNECTION-STRING", Category.A4_PASSWORD, _find_connection_passwords),
+    Rule("R-A4-NETRC", Category.A4_PASSWORD, _find_netrc_passwords),
     Rule("R-A5-JWT", Category.A5_JWT, _find_jwts),
 )
