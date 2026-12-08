@@ -187,6 +187,50 @@ def test_e2_ignores_versions_oids_and_invalid(text):
     assert _e2(text) == []
 
 
+@pytest.mark.parametrize("text", [
+    # バージョン: version を含む識別子、パッケージのバージョン指定の演算子（7-3、2026-12-08）
+    '__version__ = "11.2.3.4"\n',
+    'if(CMAKE_VERSION VERSION_LESS "11.2.3.4")\n',
+    "Validator,ROCM_VERSION,11.2.3.4-12969\n",
+    "Requires-Dist: somepkg (11.2.3.4)\n",
+    "somepkg==11.2.3.4\n",
+    "somepkg >= 11.2.3.4\n",
+    'Specifier("~= 11.2.3.4")\n',
+    "somepkg != 11.2.3.4\n",
+    "somepkg<=11.2.3.4\n",
+    # 仕様書の節番号
+    "# the HTML 5 spec, section 11.2.3.4, doesn't allow\n",
+    '# According to the specs sections "11.2.3.4 Bogus comment state"\n',
+    "Consult the spec (§11.2.3.4) for more details.\n",
+    "see Chapter 11.2.3.4\n",
+    "Codes from Core Specification Vol 3 Part F 11.2.3.4 Error Response.\n",
+    "# (cf. Hyperspec 11.2.3.4)\n",
+    # OID
+    'DER.encodeObjectIdentifier("11.2.3.4"),\n',
+    "uuid3(NAMESPACE_OID, '11.2.3.4')\n",
+    "OID: 11.2.3.4\n",
+])
+def test_e2_ignores_version_section_and_oid_contexts(text):
+    assert _e2(text) == []
+
+
+@pytest.mark.parametrize("template", [
+    # 除外の文脈に似ているが、IPアドレスとして検出するもの
+    "<host>{v}</host>\n",
+    "if (a > {v})\n",
+    "per RFC 1918 the address {v} is\n",
+    'parser.get_addr_spec("star@{v}@example.com")\n',
+    "inspect {v}\n",
+    "sections\n{v}\n",
+    "conversion of {v}\n",
+])
+def test_e2_detects_near_but_outside_excluded_contexts(rng, template):
+    value = fake_global_ipv4(rng)
+    text = template.format(v=value)
+    found = _e2(text)
+    assert len(found) == 1
+
+
 @pytest.mark.parametrize("prefix", ["server ", "conversion = ", "subversion: ", "CONVERSION "])
 def test_e2_server_keyword_is_not_version_context(rng, prefix):
     # 「version」を語の一部に含むだけの語（conversion など）では、バージョン番号とみなさない

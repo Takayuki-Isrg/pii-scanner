@@ -127,6 +127,14 @@ def _find_macos_user_paths(text: str, settings: DetectionSettings) -> Iterator[M
 #     build、バージョン などの語があるもの（AssemblyVersion("1.0.0.0") など）。語は単語の先頭か、
 #     キャメルケースの区切り（AssemblyVersion）に限る。conversion のような語の一部では除外しない
 #   - 5つ以上の数字が「.」でつながるもの（OID など）の一部
+#   - （7-3、2026-12-08）同じ行の直前40文字に、次の文脈があるもの
+#     - バージョン: version を含む識別子（__version__、CMAKE_VERSION、AssemblyVersion）、Requires-Dist、
+#       バージョン指定の演算子（==、>=、<=、~=、!=）の直後。単独の「<」「>」は XML の <host>…</host> に
+#       当たるため対象にしない。version は語の先頭か「_」の後かキャメルケースの区切りに限る（conversion は除外しない）
+#     - 仕様書の節番号: section(s)、§、chapter、specification、hyperspec。RFC と spec は、IPアドレスの説明
+#       （RFC 1918）や関数名（get_addr_spec）にも現れるため対象にしない
+#     - OID: oid、ObjectIdentifier、NAMESPACE_OID
+#   目印の語がない節番号（XML のコメントの見出しなど）は除外できない（evaluation-phase1.md 4.3節）
 # 確信度: グローバルは高。プライベート（10/8、172.16/12、192.168/16、100.64/10）は中。
 #   よく知られた公開DNSサーバー（8.8.8.8 など）は、設定例として書かれることが多く個人の環境を指さないため低。
 
@@ -135,6 +143,14 @@ _VERSION_CONTEXT = re.compile(
     r"(?i)(?:(?<![a-z])(?:version|v|ver|rev|revision|release|build)|(?-i:(?<=[a-z])Version)|バージョン)[\s:：=(\"'\[.]{0,4}$"
 )
 _VERSION_WINDOW = 24
+# 7-3: バージョン・節番号・OID の文脈（同じ行の直前 _CONTEXT_WINDOW 文字のどこかにあれば除外する）
+_NON_IP_CONTEXT = re.compile(
+    r"(?i:(?<![a-z])version)|(?-i:(?<=[a-z])Version)|(?i:requires-dist)"
+    r"|(?i:\bsections?\b|§|\bchapter\b|specification|hyperspec)"
+    r"|(?i:\boid\b|objectidentifier|namespace_oid)"
+)
+_VERSION_OPERATOR = re.compile(r"(?:[=<>~!]=)\s*[\"']?$")
+_CONTEXT_WINDOW = 40
 _EXCLUDED_NETWORKS = tuple(ipaddress.IPv4Network(n) for n in (
     "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
     "224.0.0.0/4", "240.0.0.0/4",
@@ -161,6 +177,13 @@ def _after_version_word(text: str, start: int) -> bool:
     return _VERSION_CONTEXT.search(window) is not None
 
 
+def _in_non_ip_context(text: str, start: int) -> bool:
+    """同じ行の直前に、バージョン・仕様書の節番号・OID の文脈があるか（7-3）。"""
+    line_start = text.rfind("\n", 0, start) + 1
+    window = text[max(line_start, start - _CONTEXT_WINDOW):start]
+    return _NON_IP_CONTEXT.search(window) is not None or _VERSION_OPERATOR.search(window) is not None
+
+
 def _find_ipv4(text: str, settings: DetectionSettings) -> Iterator[Match]:
     for m in _IPV4.finditer(text):
         try:
@@ -169,7 +192,7 @@ def _find_ipv4(text: str, settings: DetectionSettings) -> Iterator[Match]:
             continue
         if any(addr in net for net in _EXCLUDED_NETWORKS) or _is_netmask(addr):
             continue
-        if _after_version_word(text, m.start()):
+        if _after_version_word(text, m.start()) or _in_non_ip_context(text, m.start()):
             continue
         if addr in _PUBLIC_DNS:
             yield Match(m.start(), m.end(), Confidence.LOW,
