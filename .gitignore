@@ -6,3 +6,5 @@ __pycache__/
 build/
 dist/
 docs/ai/handover.md
+msg*.txt
+CLAUDE.local.md
