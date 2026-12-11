@@ -33,6 +33,10 @@ OUT_OF_SCOPE_EXTENSIONS = frozenset(
 )  # fmt: skip
 
 _UTF8_BOM = b"\xef\xbb\xbf"
+# UTF-16 の BOM（リトルエンディアン、ビッグエンディアン）。UTF-16 のテキストは NULバイトを含むが、
+# バイナリではなく「UTF-8として読めない」と記録する（評価記録 5章 #4、2026-12-08 決定）。
+# BOM のない UTF-16 は判別できないので、NULバイトによりバイナリとみなす（FR-12）
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,8 @@ def read_file(root: Path, relpath: str, limits: ReadLimits) -> ReadResult:
 
     if len(data) > limits.max_file_bytes:
         return _whole(relpath, REASON_TOO_LARGE)  # stat の後に大きくなった場合
+    if data.startswith(_UTF16_BOMS):
+        return _whole(relpath, REASON_NOT_UTF8)
     if b"\0" in data:
         return _whole(relpath, REASON_BINARY)  # FR-12
     if data.startswith(_UTF8_BOM):

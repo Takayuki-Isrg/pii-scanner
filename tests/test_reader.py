@@ -62,11 +62,36 @@ def test_nul_byte_is_binary(tmp_path):
     assert _reasons(result) == [("bin.dat", reader.REASON_BINARY, None)]
 
 
-def test_utf16_is_treated_as_binary(tmp_path):
-    _put(tmp_path, "u16.txt", "dummy".encode("utf-16"))
+@pytest.mark.parametrize(
+    "data",
+    [
+        "dummy".encode("utf-16"),  # BOM 付き（この環境のバイト順）
+        b"\xff\xfe" + "dummy".encode("utf-16-le"),  # BOM 付き、リトルエンディアン
+        b"\xfe\xff" + "dummy".encode("utf-16-be"),  # BOM 付き、ビッグエンディアン
+    ],
+    ids=["utf16", "utf16le-bom", "utf16be-bom"],
+)
+def test_utf16_with_bom_is_not_utf8(tmp_path, data):
+    # 評価記録 5章 #4（2026-12-08 決定）: バイナリではなく「UTF-8として読めない」と記録する
+    _put(tmp_path, "u16.txt", data)
+    result = read_file(tmp_path, "u16.txt", LIMITS)
+    assert result.text is None
+    assert _reasons(result) == [("u16.txt", reader.REASON_NOT_UTF8, None)]
+
+
+def test_utf16_without_bom_is_still_binary(tmp_path):
+    # BOM がなければ UTF-16 と判別できないので、NULバイトによりバイナリとみなす（FR-12）
+    _put(tmp_path, "u16.txt", "dummy".encode("utf-16-le"))
     result = read_file(tmp_path, "u16.txt", LIMITS)
     assert result.text is None
     assert _reasons(result) == [("u16.txt", reader.REASON_BINARY, None)]
+
+
+def test_utf8_bom_with_nul_byte_is_still_binary(tmp_path):
+    _put(tmp_path, "b.dat", b"\xef\xbb\xbfabc\0def")
+    result = read_file(tmp_path, "b.dat", LIMITS)
+    assert result.text is None
+    assert _reasons(result) == [("b.dat", reader.REASON_BINARY, None)]
 
 
 def test_invalid_utf8_is_unscanned_without_cp932_retry(tmp_path):
