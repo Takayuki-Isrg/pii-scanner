@@ -4,7 +4,7 @@
   - 2026-11-25: 要件定義書Q14〜Q16の決定を反映。Phase 2を保留し、Phase 1を優先
   - 2026-11-20: Phase 2の技術検証V1・V2の実施結果と判断を反映
   - 2026-11-17: 初版
-- 要件は [requirements.md](requirements.md) を参照。本書のFR、NFR、AC、Qの番号は要件定義書のものを指す
+- 要件は [requirements.md](02-requirements/requirements.md) を参照。本書のFR、NFR、AC、Qの番号は要件定義書のものを指す
 
 ---
 

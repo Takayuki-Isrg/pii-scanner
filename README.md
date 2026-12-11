@@ -128,7 +128,7 @@ python -m pytest -q
 
 テストデータには、実在の個人情報や認証情報を使いません。本物に似た形式のトークンは、テストの実行時にランダムに作ります。
 
-要件と設計は [docs/requirements.md](docs/requirements.md)、[docs/implementation-plan.md](docs/implementation-plan.md)、評価の結果は [docs/evaluation-phase1.md](docs/evaluation-phase1.md) にあります。
+要件と設計は [docs/02-requirements/requirements.md](docs/02-requirements/requirements.md)、[docs/implementation-plan.md](docs/implementation-plan.md)、評価の結果は [docs/evaluation-phase1.md](docs/evaluation-phase1.md) にあります。
 
 ## ライセンス
 

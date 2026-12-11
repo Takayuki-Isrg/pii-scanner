@@ -2,7 +2,7 @@
 
 - 実施日: 2026-12-06
 - 対象: `phase1-integration`（評価中の修正を含む。最終の計測は 1881161）
-- 要件: [requirements.md](requirements.md) の AC-30〜32、NFR-10・11、D13。手順は [implementation-plan.md](implementation-plan.md) の 1-7
+- 要件: [requirements.md](02-requirements/requirements.md) の AC-30〜32、NFR-10・11、D13。手順は [implementation-plan.md](implementation-plan.md) の 1-7
 
 検出値、検出値の一部、検出値を含む行の本文は、この記録にも書かない（M1）。例として挙げるのは、値を含まないコードの形と、評価のために作った合成値の形式だけである。
 
