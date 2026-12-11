@@ -131,5 +131,4 @@ python -m pytest -q
 要件と設計は [docs/02-requirements/requirements.md](docs/02-requirements/requirements.md)、[docs/implementation-plan.md](docs/implementation-plan.md)、評価の結果は [docs/evaluation-phase1.md](docs/evaluation-phase1.md) にあります。
 
 ## ライセンス
-
-未定です（リリース前に決めます）。
+現時点ではMITライセンスを採用予定です。
