@@ -42,7 +42,7 @@ Phase 2（ローカルLLM）
 | # | 状態 |
 |---|---|
 | 1-1〜1-6 | 実装済み。12/4にSubagentで並列開発し、`phase1-integration` に統合した（[worklog.md](worklog.md)） |
-| 1-7 | 評価を実施し、見つかった問題を修正した（[evaluation-phase1.md](evaluation-phase1.md)）。READMEを追加した。残りは evaluation-phase1.md 5章の判断事項と、ライセンスの決定 |
+| 1-7 | 評価を実施し、見つかった問題を修正した（[evaluation-phase1.md](05--test/evaluation-phase1.md)）。READMEを追加した。残りは evaluation-phase1.md 5章の判断事項と、ライセンスの決定 |
 
 ---
 

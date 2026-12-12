@@ -5,7 +5,7 @@
   - 2026-11-20: Phase 2技術検証の判断とV1・V2の結果を反映
   - 2026-11-17: 未定事項 D1〜D15 の決定を反映
 - 対象: Phase 1（ルールベース）と Phase 2（ローカルLLM）
-- 実装計画は [implementation-plan.md](implementation-plan.md) を参照
+- 実装計画は [implementation-plan.md](../implementation-plan.md) を参照
 
 表記のルール:
 
@@ -13,7 +13,7 @@
 - **【提案】** 設計上の提案。ユーザーの承認が必要
 - **【要確認】** 仕様として決まっていない事項。11章に一覧がある
 - **【暫定】** 2026-11-25の方針（調整できる値や内部設計は、根拠のある暫定値で実装し、検証後に調整する）により、暫定の内容で実装済みの事項。変更する場合はユーザーが決める
-- 評価の結果は [evaluation-phase1.md](evaluation-phase1.md) にある
+- 評価の結果は [evaluation-phase1.md](../05--test/evaluation-phase1.md) にある
 
 ---
 
